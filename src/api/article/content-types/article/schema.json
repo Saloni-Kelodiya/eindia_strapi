@@ -157,24 +157,12 @@
     "cons_2": {
       "type": "string"
     },
-    "web_series": {
-      "type": "relation",
-      "relation": "manyToMany",
-      "target": "api::web-series.web-series",
-      "inversedBy": "relatedArticles"
-    },
     "MainCategory": {
       "type": "enumeration",
       "enum": [
         "news",
         "article"
       ]
-    },
-    "tv_shows": {
-      "type": "relation",
-      "relation": "manyToMany",
-      "target": "api::show.show",
-      "inversedBy": "realted_articles"
     },
     "comment": {
       "type": "relation",

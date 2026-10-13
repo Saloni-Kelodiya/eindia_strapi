@@ -147,6 +147,9 @@
       "relation": "manyToOne",
       "target": "plugin::users-permissions.user",
       "inversedBy": "celebrities_profiles"
+    },
+    "tmdb_id": {
+      "type": "string"
     }
   }
 }

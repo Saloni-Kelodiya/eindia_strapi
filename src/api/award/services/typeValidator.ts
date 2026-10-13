@@ -237,7 +237,7 @@ export async function verifyAwardPayloadTypes(
             continue;
           }
 
-          const validNomineeFields = ['name', 'subTitle', 'image'];
+          const validNomineeFields = ['Name', 'SubTitle', 'Image'];
 
           for (const key of Object.keys(nominee)) {
             if (!validNomineeFields.includes(key)) {
@@ -247,9 +247,9 @@ export async function verifyAwardPayloadTypes(
             }
           }
 
-          if (typeof nominee.name !== 'string') {
+          if (typeof nominee.Name !== 'string') {
             errors.push(
-              `❌ awardCategories[${i}].NomineesList[${j}].name must be string`
+              `❌ awardCategories[${i}].NomineesList[${j}].Name must be string`
             );
           }
         }

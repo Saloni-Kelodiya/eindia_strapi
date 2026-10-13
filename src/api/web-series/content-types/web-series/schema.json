@@ -97,22 +97,6 @@
       "target": "api::language.language",
       "inversedBy": "web_series"
     },
-    "relatedArticles": {
-      "type": "relation",
-      "relation": "manyToMany",
-      "target": "api::article.article",
-      "mappedBy": "web_series"
-    },
-    "crew": {
-      "type": "component",
-      "component": "crew-celebrity.crewmembers",
-      "repeatable": true
-    },
-    "cast": {
-      "type": "component",
-      "component": "cast-celebrity.cast",
-      "repeatable": true
-    },
     "seasonNumber": {
       "type": "integer"
     },
@@ -123,11 +107,6 @@
     },
     "rating": {
       "type": "decimal"
-    },
-    "web_series_awards": {
-      "type": "component",
-      "component": "web-series.web-series-awards",
-      "repeatable": true
     },
     "web_series_reviews": {
       "type": "relation",
@@ -173,20 +152,21 @@
       "component": "web-series.faqs",
       "repeatable": true
     },
-    "similar_webseries": {
-      "type": "relation",
-      "relation": "oneToMany",
-      "target": "api::web-series.web-series"
-    },
     "gallery": {
       "type": "component",
       "component": "web-series.season-gallery",
       "repeatable": true
     },
-    "tags": {
+    "tag": {
       "type": "relation",
-      "relation": "oneToMany",
+      "relation": "oneToOne",
       "target": "api::tag.tag"
+    },
+    "metadescription": {
+      "type": "text"
+    },
+    "imdb_id": {
+      "type": "string"
     }
   }
 }

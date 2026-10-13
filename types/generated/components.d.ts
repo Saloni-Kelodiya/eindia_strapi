@@ -59,6 +59,7 @@ export interface CareerTimelineCareerTimeline extends Struct.ComponentSchema {
     displayName: 'CareerTimeline';
   };
   attributes: {
+    poster: Schema.Attribute.Media<'images' | 'files' | 'videos' | 'audios'>;
     title: Schema.Attribute.String;
     year: Schema.Attribute.String;
   };
@@ -106,7 +107,7 @@ export interface CrewCelebrityCrewmembers extends Struct.ComponentSchema {
         'VFX Supervisor',
       ]
     >;
-    photo: Schema.Attribute.Media<'images' | 'files'>;
+    image: Schema.Attribute.Media<'images' | 'files'>;
     realName: Schema.Attribute.String;
   };
 }
@@ -182,11 +183,13 @@ export interface MovieElementsCastMember extends Struct.ComponentSchema {
     displayName: 'CastMember';
   };
   attributes: {
+    actor_name: Schema.Attribute.String;
     celebrities_profile: Schema.Attribute.Relation<
       'oneToOne',
       'api::celebrities-profile.celebrities-profile'
     >;
     characterName: Schema.Attribute.String;
+    photo: Schema.Attribute.Media<'images' | 'files' | 'videos' | 'audios'>;
   };
 }
 
@@ -261,7 +264,7 @@ export interface MovieElementsMovieReview extends Struct.ComponentSchema {
     displayName: 'movie_review';
   };
   attributes: {
-    comment: Schema.Attribute.String;
+    comment: Schema.Attribute.Text;
     movie: Schema.Attribute.Relation<'oneToOne', 'api::movie.movie'>;
     rating: Schema.Attribute.Decimal;
     username: Schema.Attribute.String;
@@ -802,8 +805,9 @@ export interface WebSeriesSeasonGallery extends Struct.ComponentSchema {
   };
   attributes: {
     caption: Schema.Attribute.String;
+    event: Schema.Attribute.String;
     image: Schema.Attribute.Media<'images' | 'files' | 'videos' | 'audios'>;
-    tag: Schema.Attribute.Enumeration<['POSTER,', 'PROMO,', 'BTS']>;
+    people: Schema.Attribute.String;
   };
 }
 

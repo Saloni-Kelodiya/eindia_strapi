@@ -1,0 +1,31 @@
+{
+  "kind": "collectionType",
+  "collectionName": "web_series_ratings",
+  "info": {
+    "singularName": "web-series-rating",
+    "pluralName": "web-series-ratings",
+    "displayName": "Web Series Rating"
+  },
+  "options": {
+    "draftAndPublish": true
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "score": {
+      "type": "integer"
+    },
+    "web_series": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "api::web-series.web-series"
+    },
+    "user": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "plugin::users-permissions.user"
+    },
+    "season_number": {
+      "type": "integer"
+    }
+  }
+}

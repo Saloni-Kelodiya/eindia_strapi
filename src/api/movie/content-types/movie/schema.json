@@ -187,6 +187,9 @@
       "relation": "manyToOne",
       "target": "plugin::users-permissions.user",
       "inversedBy": "movies"
+    },
+    "tmdb_id": {
+      "type": "string"
     }
   }
 }

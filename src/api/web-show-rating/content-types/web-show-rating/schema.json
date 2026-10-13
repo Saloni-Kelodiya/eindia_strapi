@@ -1,0 +1,31 @@
+{
+  "kind": "collectionType",
+  "collectionName": "web_show_ratings",
+  "info": {
+    "singularName": "web-show-rating",
+    "pluralName": "web-show-ratings",
+    "displayName": "Web Show Rating"
+  },
+  "options": {
+    "draftAndPublish": true
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "score": {
+      "type": "integer"
+    },
+    "web_show": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "api::web-show.web-show"
+    },
+    "user": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "plugin::users-permissions.user"
+    },
+    "season_number": {
+      "type": "integer"
+    }
+  }
+}

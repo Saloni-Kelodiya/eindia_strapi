@@ -1,0 +1,31 @@
+{
+  "kind": "collectionType",
+  "collectionName": "tv_shows_ratings",
+  "info": {
+    "singularName": "tv-shows-rating",
+    "pluralName": "tv-shows-ratings",
+    "displayName": "Tv Shows Rating"
+  },
+  "options": {
+    "draftAndPublish": true
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "score": {
+      "type": "integer"
+    },
+    "tv_show": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "api::show.show"
+    },
+    "users_permissions_user": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "plugin::users-permissions.user"
+    },
+    "season_number": {
+      "type": "integer"
+    }
+  }
+}

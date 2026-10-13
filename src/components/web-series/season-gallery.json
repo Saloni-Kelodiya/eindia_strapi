@@ -15,15 +15,13 @@
         "audios"
       ]
     },
-    "tag": {
-      "type": "enumeration",
-      "enum": [
-        "POSTER,",
-        "PROMO,",
-        "BTS"
-      ]
-    },
     "caption": {
+      "type": "string"
+    },
+    "people": {
+      "type": "string"
+    },
+    "event": {
       "type": "string"
     }
   },

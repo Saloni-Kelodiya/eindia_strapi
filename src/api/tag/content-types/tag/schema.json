@@ -22,6 +22,9 @@
       "targetField": "name",
       "required": true
     },
+    "hindi_name": {
+      "type": "string"
+    },
     "description": {
       "type": "text"
     },

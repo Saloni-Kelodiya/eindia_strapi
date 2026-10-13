@@ -104,6 +104,9 @@
       "relation": "oneToMany",
       "target": "api::story-view.story-view",
       "mappedBy": "web_story"
+    },
+    "source_url": {
+      "type": "string"
     }
   }
 }

@@ -55,24 +55,8 @@
       "target": "api::language.language",
       "inversedBy": "tv_shows"
     },
-    "realted_articles": {
-      "type": "relation",
-      "relation": "manyToMany",
-      "target": "api::article.article",
-      "mappedBy": "tv_shows"
-    },
-    "cast": {
-      "type": "component",
-      "component": "cast-celebrity.cast",
-      "repeatable": true
-    },
     "realeaseDate": {
       "type": "date"
-    },
-    "crew": {
-      "type": "component",
-      "component": "crew-celebrity.crewmembers",
-      "repeatable": true
     },
     "age_rating": {
       "type": "enumeration",
@@ -100,16 +84,6 @@
     },
     "country": {
       "type": "string"
-    },
-    "similar_tv_shows": {
-      "type": "relation",
-      "relation": "oneToMany",
-      "target": "api::show.show"
-    },
-    "tv_show_awards": {
-      "type": "component",
-      "component": "tv-shows.tv-shows-awards",
-      "repeatable": true
     },
     "rating": {
       "type": "decimal"

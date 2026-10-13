@@ -9,7 +9,7 @@
       "type": "string"
     },
     "comment": {
-      "type": "string"
+      "type": "text"
     },
     "rating": {
       "type": "decimal"

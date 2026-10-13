@@ -16,20 +16,26 @@ function prepareAwardCategoriesForStrapi(categories: any[]) {
     return [];
   }
 
-  return categories.map((category) => ({
-    categoryName: getString(category.categoryName),
-    categoryDescription: getString(category.categoryDescription),
-    winnerTitle: getString(category.winnerTitle),
-    winnerSubTitle: getString(category.winnerSubTitle),
-    NomineesList: Array.isArray(category.nominees)
-      ? category.nominees
-          .filter((nominee: any) => getString(nominee.name))
-          .map((nominee: any) => ({
-            name: getString(nominee.name),
-            subTitle: getString(nominee.subTitle),
-          }))
-      : [],
-  }));
+  return categories.map((category) => {
+    const nominees = Array.isArray(category.NomineesList)
+      ? category.NomineesList
+      : Array.isArray(category.nominees)
+        ? category.nominees
+        : [];
+
+    return {
+      categoryName: getString(category.categoryName),
+      categoryDescription: getString(category.categoryDescription),
+      winnerTitle: getString(category.winnerTitle),
+      winnerSubTitle: getString(category.winnerSubTitle),
+      NomineesList: nominees
+        .filter((nominee: any) => getString(nominee.Name ?? nominee.name))
+        .map((nominee: any) => ({
+          Name: getString(nominee.Name ?? nominee.name),
+          SubTitle: getString(nominee.SubTitle ?? nominee.subTitle),
+        })),
+    };
+  });
 }
 
 export default {

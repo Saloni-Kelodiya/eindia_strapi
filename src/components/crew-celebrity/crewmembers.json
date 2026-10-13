@@ -30,30 +30,10 @@
       ]
     },
     "realName": {
-      "type": "string",
-      "conditions": {
-        "visible": {
-          "==": [
-            {
-              "var": "profile_not_exist"
-            },
-            true
-          ]
-        }
-      }
+      "type": "string"
     },
-    "photo": {
+    "image": {
       "type": "media",
-      "conditions": {
-        "visible": {
-          "==": [
-            {
-              "var": "profile_not_exist"
-            },
-            true
-          ]
-        }
-      },
       "multiple": false,
       "allowedTypes": [
         "images",
