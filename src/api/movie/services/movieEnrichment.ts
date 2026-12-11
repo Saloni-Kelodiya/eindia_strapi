@@ -109,7 +109,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
   if (!movie) throw new Error('Movie document was not found.');
 
   const imdbId = clean(movie.imdb_id);
-  if (!imdbId || !/^tt\\d+$/.test(imdbId)) {
+  if (!imdbId || !/^tt\d+$/.test(imdbId)) {
     throw new Error('A valid IMDb ID (for example tt0133093) is required. Title-based matching is intentionally disabled to avoid duplicate movies.');
   }
 
