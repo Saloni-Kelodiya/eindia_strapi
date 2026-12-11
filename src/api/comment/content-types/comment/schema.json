@@ -35,12 +35,6 @@
       "type": "relation",
       "relation": "manyToOne",
       "target": "plugin::users-permissions.user"
-    },
-    "news": {
-      "type": "relation",
-      "relation": "manyToOne",
-      "target": "api::news-item.news-item",
-      "inversedBy": "comment"
     }
   }
 }

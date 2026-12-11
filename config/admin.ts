@@ -18,4 +18,6 @@ export default ({ env }) => ({
     promoteEE: env.bool('FLAG_PROMOTE_EE', true),
   },
   url: '/admin',
+   // Python AI writer folder: its venv and research reports must not restart Strapi in develop mode
+  watchIgnoreFiles: ['**/ai-writer/**'],
 });

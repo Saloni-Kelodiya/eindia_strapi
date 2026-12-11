@@ -1,0 +1,33 @@
+{
+  "kind": "collectionType",
+  "collectionName": "ai_lessons",
+  "info": {
+    "singularName": "ai-lesson",
+    "pluralName": "ai-lessons",
+    "displayName": "AI Lesson",
+    "description": "What the AI writer has learned from our editors. Every active lesson is followed in new articles. Edit, switch off (active = false) or delete any lesson; add your own with source = manual."
+  },
+  "options": {
+    "draftAndPublish": false
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "lesson": {
+      "type": "text",
+      "required": true,
+      "maxLength": 300
+    },
+    "active": {
+      "type": "boolean",
+      "default": true
+    },
+    "source": {
+      "type": "enumeration",
+      "enum": ["editor_edit", "rewrite_note", "manual"],
+      "default": "manual"
+    },
+    "article_title": {
+      "type": "string"
+    }
+  }
+}

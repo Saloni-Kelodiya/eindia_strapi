@@ -195,6 +195,16 @@
     },
     "views": {
       "type": "biginteger"
+    },
+    "alt_version": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "api::article.article"
+    },
+    "faqs": {
+      "type": "component",
+      "component": "web-series.faqs",
+      "repeatable": true
     }
   }
 }

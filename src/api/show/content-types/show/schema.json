@@ -115,18 +115,41 @@
       "target": "plugin::users-permissions.user",
       "inversedBy": "tv_shows"
     },
-    "metadescription": {
-      "type": "text"
+    "tagline": {
+      "type": "string"
+    },
+    "production_company": {
+      "type": "string"
+    },
+    "runtime": {
+      "type": "string"
+    },
+    "total_votes": {
+      "type": "string"
+    },
+    "gallery": {
+      "type": "component",
+      "component": "web-series.season-gallery",
+      "repeatable": true
+    },
+    "faqs": {
+      "type": "component",
+      "component": "web-series.faqs",
+      "repeatable": true
     },
     "tag": {
       "type": "relation",
       "relation": "oneToOne",
       "target": "api::tag.tag"
     },
-    "faqs": {
-      "type": "component",
-      "component": "web-series.faqs",
-      "repeatable": true
+    "metadescription": {
+      "type": "text"
+    },
+    "tmdb_id": {
+      "type": "string"
+    },
+    "releasedate": {
+      "type": "date"
     }
   }
 }

@@ -20,12 +20,14 @@
     "user": {
       "type": "relation",
       "relation": "manyToOne",
-      "target": "plugin::users-permissions.user"
+      "target": "plugin::users-permissions.user",
+      "inversedBy": "web_show_reviews"
     },
     "web_show": {
       "type": "relation",
       "relation": "manyToOne",
-      "target": "api::web-show.web-show"
+      "target": "api::web-show.web-show",
+      "inversedBy": "web_show_reviews"
     }
   }
 }

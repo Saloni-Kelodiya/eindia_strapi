@@ -1,0 +1,103 @@
+{
+  "kind": "collectionType",
+  "collectionName": "reels",
+  "info": {
+    "singularName": "reel",
+    "pluralName": "reels",
+    "displayName": "Reel"
+  },
+  "options": {
+    "draftAndPublish": true
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "title": {
+      "type": "string",
+      "required": true
+    },
+    "slug": {
+      "type": "uid",
+      "targetField": "title",
+      "required": true
+    },
+    "caption": {
+      "type": "text"
+    },
+    "video": {
+      "type": "media",
+      "multiple": false,
+      "required": true,
+      "allowedTypes": [
+        "videos"
+      ]
+    },
+    "thumbnail": {
+      "type": "media",
+      "multiple": false,
+      "allowedTypes": [
+        "images"
+      ]
+    },
+    "duration": {
+      "type": "integer",
+      "default": 0
+    },
+    "category": {
+      "type": "enumeration",
+      "default": "trending,",
+      "enum": [
+        "trending,",
+        " bollywood,",
+        " hollywood,",
+        " south, ",
+        "ott,",
+        " tv, ",
+        "music,",
+        " celebrity,",
+        " fashion, ",
+        "lifestyle,",
+        " bhojpuri, ",
+        "event"
+      ]
+    },
+    "moderation_status": {
+      "type": "enumeration",
+      "default": "pending, ",
+      "enum": [
+        "pending, ",
+        "published,",
+        " rejected"
+      ]
+    },
+    "auther": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "plugin::users-permissions.user",
+      "inversedBy": "reels"
+    },
+    "views": {
+      "type": "biginteger",
+      "default": "0"
+    },
+    "likes": {
+      "type": "biginteger"
+    },
+    "featured": {
+      "type": "boolean",
+      "default": false
+    },
+    "trending": {
+      "type": "boolean",
+      "default": false
+    },
+    "cta_text": {
+      "type": "string"
+    },
+    "cta_url": {
+      "type": "string"
+    },
+    "seo_title": {
+      "type": "string"
+    }
+  }
+}

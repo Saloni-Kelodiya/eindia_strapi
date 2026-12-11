@@ -4,160 +4,107 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 
-console.log("🌟 Web Shows Lifecycle: TMDB ID SYNC | CAST/CREW/EPISODE IMAGES | REVIEWS | AWARDS");
+console.log('🌟 TV Shows Lifecycle: TMDB ID SYNC | 2-STAGE BACKGROUND | GLOBAL IMAGE LIMIT | SCHEMA-ADAPTIVE');
 
 // ==========================================
-// 🔑 CONFIGURATION & TYPES
+// 🔑 CONFIG
 // ==========================================
-type MediaType = 'movie' | 'tv';
-
-interface LifecycleEvent { 
-  params: { data: Record<string, any>; where?: Record<string, any> }; 
-  state: Record<string, any>; 
-  result: Record<string, any>; 
-  model: { uid: string }; 
-}
-
-const TMDB_API_KEY = process.env.TMDB_API_KEY ? process.env.TMDB_API_KEY.trim() : null;
-const GEMINI_API_KEY = process.env.GEMINI_API_KEY ? process.env.GEMINI_API_KEY.trim() : null;
-// Models order mein try honge: pehla fail ho to agla. .env mein GEMINI_MODELS="a,b,c" se badal sakte ho
-const GEMINI_MODELS = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.5-flash')
-  .split(',').map((m) => m.trim()).filter(Boolean);
+const TMDB_API_KEY = process.env.TMDB_API_KEY?.trim() || null;
+const GEMINI_KEY = process.env.GEMINI_API_KEY?.trim() || null;
+const GEMINI_MODELS = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.5-flash').split(',').map((m) => m.trim()).filter(Boolean);
 
 const TMDB_BASE_URL = 'https://api.themoviedb.org/3';
-const CELEBRITY_UID = 'api::celebrities-profile.celebrities-profile';
-const GENRE_UID = 'api::genre.genre';
+const TMDB_ALT_BASE_URL = 'https://api.tmdb.org/3'; // main host block/slow ho to alternate host
+const CELEB_UID = 'api::celebrities-profile.celebrities-profile';
+const GENRE_UID = 'api::genre.genre'; // exist na ho to genre-matching khud skip ho jaati hai
 
-const TOP_CAST_LIMIT = 100; 
-const TOP_CREW_LIMIT = 50;  
-const MAX_CAST_IMAGES = 15;   // har season ke top 15 cast ki image
-const MAX_CREW_IMAGES = 5;    // har season ke top 5 crew ki image
-const MAX_EPISODE_IMAGES_PER_SEASON = 15; 
-const CELEBRITY_LOOKUP_CHUNK = 100;
+const LIMITS = {
+  cast: 100, crew: 50,          // ek list mein kitne log
+  castImg: 15, crewImg: 5,      // unme se kitno ki image
+  epImg: 15,                    // har season ke kitne episodes ki image
+  epPerSeason: 200,             // lambe serials (1000+ episodes) mein ek season ke max episodes (save slow na ho)
+  reviews: 10, reviewLen: 2000, awards: 10,
+};
+// TMDB reviews poori series ki hoti hain (season-wise nahi): 'all' | 'first' | 'last'
+const REVIEWS_MODE: 'all' | 'first' | 'last' = 'all';
+// Awards sirf season ke andar field ho tab: kis season mein daalne hain
+const AWARDS_MODE: 'all' | 'first' | 'last' = 'all';
+const SEASON_FETCH_CONCURRENCY = 5; // ek saath max itne seasons TMDB se fetch
 
-const MAX_REVIEWS = 10;           // TMDB se max kitne reviews lene hain
-const MAX_REVIEW_LENGTH = 2000;   // ek review ka max length (characters)
-// TMDB mein reviews sirf POORI SERIES ke hote hain (season-wise nahi). Ye kahan daalne hain:
-//   'all'   = har season ke season_reviews mein
-//   'first' = sirf season 1 mein
-//   'last'  = sirf latest season mein
-const SEASON_REVIEWS_MODE: 'all' | 'first' | 'last' = 'all';
+// LIVE: images/Gemini background mein (admin ki save request atke nahi). Local par blocking chahiye: TMDB_SYNC_BACKGROUND=false
+const RUN_IN_BACKGROUND = process.env.TMDB_SYNC_BACKGROUND !== 'false';
+// 🔥 GLOBAL limiter: poore Strapi process mein ek time par max itni images upload/convert hoti hain
+const IMAGE_CONCURRENCY = Number(process.env.IMAGE_CONCURRENCY) || 4;
 
-const tmdbApi = axios.create({
-  timeout: 30000,
-  headers: {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36',
-    'Accept': 'application/json'
-  },
-  httpsAgent: new https.Agent({ keepAlive: true, family: 4 })
+console.log(`🔑 TMDB_API_KEY: ${TMDB_API_KEY ? 'set' : '❌ MISSING'} | GEMINI_API_KEY: ${GEMINI_KEY ? 'set' : 'missing'} | background: ${RUN_IN_BACKGROUND} | global image concurrency: ${IMAGE_CONCURRENCY}`);
+
+const http = axios.create({
+  timeout: 12000,
+  headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+  httpsAgent: new https.Agent({ keepAlive: true, family: 4 }),
 });
 
+if (TMDB_API_KEY) {
+  http.get(`${TMDB_BASE_URL}/configuration?api_key=${TMDB_API_KEY}`, { timeout: 10000 })
+    .then(() => console.log('✅ TMDB API reachable'))
+    .catch((e: any) => console.error(`❌ TMDB API reachable NAHI (${e.response?.status || e.code || e.message}) -> is server/network se sync nahi chalega`));
+}
+
+interface LifecycleEvent {
+  params: { data: Record<string, any> };
+  state: Record<string, any>;
+  result?: Record<string, any>;
+  model: { uid: string };
+}
+
 // ==========================================
-// 🛠️ HELPER FUNCTIONS
+// 🛠️ GENERIC HELPERS
 // ==========================================
-async function tmdbGetWithRetry(url: string, retries = 3): Promise<any> {
-  for (let i = 0; i < retries; i++) {
-    try {
-      const response = await tmdbApi.get(url);
-      return response.data;
-    } catch (err: any) {
-      if (err.code === 'ECONNRESET' || err.message.includes('timeout')) {
-         try {
-            const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`;
-            const proxyResponse = await axios.get(proxyUrl, { timeout: 20000 });
-            return proxyResponse.data;
-         } catch (proxyErr: any) {}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const createSlug = (t: string) => t.toLowerCase().replace(/[^a-z0-9अ-ह]+/g, '-').replace(/(^-|-$)+/g, '');
+const isDevanagari = (t: string) => /[\u0900-\u097F]/.test(t);
+/** Hindi select hai lekin text Devanagari mein nahi (TMDB ne translation na hone par galat language de di) -> khaali. */
+const hindiSafe = (t: string | undefined | null, isHindi: boolean) => (!t ? '' : isHindi && !isDevanagari(t) ? '' : t);
+const norm = (s: string) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+const blocks = (t?: string | null) => (t?.trim() ? [{ type: 'paragraph', children: [{ type: 'text', text: t }] }] : null);
+
+/** Items par max `limit` kaam ek saath chalte hain, order preserve rehta hai. */
+async function mapLimit<T, R>(items: T[], limit: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let i = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) { const idx = i++; out[idx] = await fn(items[idx]); }
+  }));
+  return out;
+}
+
+/** TMDB GET: chhota timeout + alt host + retry. 4xx (429 chhodkar) par turant fail. */
+async function tmdbGet(url: string, retries = 2): Promise<any> {
+  const urls = [url, url.replace(TMDB_BASE_URL, TMDB_ALT_BASE_URL)];
+  for (let round = 0; round < retries; round++) {
+    for (const u of urls) {
+      try {
+        return (await http.get(u)).data;
+      } catch (err: any) {
+        const status = err.response?.status;
+        if (status && status < 500 && status !== 429) return null;
       }
-      const isTransient = ['ECONNRESET', 'ECONNABORTED', 'ETIMEDOUT'].includes(err.code || '');
-      if (i === retries - 1 || !isTransient) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 2000));
     }
+    if (round < retries - 1) await sleep(1000);
   }
+  console.error(`❌ TMDB unreachable -> ${url.replace(/api_key=[^&]+/, 'api_key=***')}`);
+  return null;
 }
 
-async function uploadTMDBImageToStrapi(imagePath: string, fileName: string): Promise<any> {
-  if (!imagePath) return null;
-  let tmpPath = '';
-  try {
-    const imageUrl = 'https://image.tmdb.org/t/p/w500' + imagePath; 
-    const response = await axios.get(imageUrl, { 
-      responseType: 'arraybuffer', timeout: 25000,
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      httpsAgent: new https.Agent({ keepAlive: true, family: 4 }) 
-    });
-    
-    const buffer = Buffer.from(response.data);
-    tmpPath = path.join(os.tmpdir(), `${fileName}-${Date.now()}-${Math.floor(Math.random()*1000)}.jpg`);
-    await fs.promises.writeFile(tmpPath, buffer);
-
-    const file = {
-      path: tmpPath, filepath: tmpPath, name: `${fileName}.jpg`,               
-      originalFilename: `${fileName}.jpg`, type: 'image/jpeg', mimetype: 'image/jpeg',                
-      size: buffer.byteLength,
-    };
-
-    const uploadService = strapi.plugin('upload').service('upload');
-    const uploadedFiles = await uploadService.upload({ data: {}, files: file });
-    
-    if (uploadedFiles && uploadedFiles.length > 0) {
-        return uploadedFiles[0].id; 
-    }
-    return null;
-  } catch (error: any) {
-    console.error(`❌ Image Upload Failed for [${fileName}]:`, error.message);
-    return null;
-  } finally {
-    if (tmpPath && fs.existsSync(tmpPath)) await fs.promises.unlink(tmpPath).catch(() => {});
-  }
-}
-
-// 🔎 Component schema se media field ka naam + multiple flag nikalta hai.
-// Path na mile (ya component mein media field na ho) to null deta hai.
-// Example: resolveMediaField(uid, ['shows_seasons', 'cast']) -> { field: 'image', multiple: false }
-function resolveMediaField(
-  rootUid: string,
-  pathToComponent: string[]
-): { field: string; multiple: boolean } | null {
-  const label = pathToComponent.join('.');
-  try {
-    let model: any = (strapi as any).getModel(rootUid);
-    for (const attrName of pathToComponent) {
-      const compUid = model?.attributes?.[attrName]?.component;
-      if (!compUid) {
-        console.log(`ℹ️ [${label}] schema mein nahi hai ("${attrName}" component nahi mila) -> skip`);
-        return null;
-      }
-      model = (strapi as any).getModel(compUid);
-    }
-
-    const mediaAttrs = Object.entries(model?.attributes ?? {}).filter(([, a]: any) => a?.type === 'media');
-    if (mediaAttrs.length === 0) {
-      console.warn(`⚠️ [${label}] component mein koi media field nahi hai -> images skip`);
-      return null;
-    }
-
-    const preferred =
-      mediaAttrs.find(([name]) => /image|photo|pic|avatar|profile|poster|still|thumb/i.test(name)) ?? mediaAttrs[0];
-
-    const result = { field: preferred[0], multiple: !!(preferred[1] as any).multiple };
-    console.log(`🧩 Media field [${label}] -> "${result.field}" (multiple: ${result.multiple})`);
-    return result;
-  } catch (e: any) {
-    console.warn(`⚠️ Media field detect fail [${label}]: ${e.message}`);
-    return null;
-  }
-}
-
-// 🤖 Gemini call: models ko order mein try karta hai, jo pehla chale uska JSON return karta hai
-async function callGemini(prompt: string): Promise<any | null> {
-  if (!GEMINI_API_KEY) return null;
+/** Gemini JSON call: models ko order mein try karta hai (pehla fail -> agla). */
+async function gemini(prompt: string): Promise<any | null> {
+  if (!GEMINI_KEY) return null;
   for (const model of GEMINI_MODELS) {
     try {
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const res = await axios.post(
-        url,
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
         { contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json' } },
-        { headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_API_KEY }, timeout: 60000 }
+        { headers: { 'Content-Type': 'application/json', 'x-goog-api-key': GEMINI_KEY }, timeout: 60000 }
       );
       let text: string = (res.data?.candidates?.[0]?.content?.parts ?? []).map((p: any) => p.text ?? '').join('');
       text = text.replace(/```json/gi, '').replace(/```/g, '').trim();
@@ -171,554 +118,581 @@ async function callGemini(prompt: string): Promise<any | null> {
   return null;
 }
 
-// Component ke saare attributes (schema) deta hai, path na mile to null
-function getComponentAttributes(rootUid: string, pathToComponent: string[]): Record<string, any> | null {
+// ---------- 🔒 GLOBAL image upload queue (poore process mein shared) ----------
+let globalActive = 0;
+const globalQueue: (() => void)[] = [];
+async function withGlobalLimit<T>(fn: () => Promise<T>): Promise<T> {
+  if (globalActive >= IMAGE_CONCURRENCY) await new Promise<void>((resolve) => globalQueue.push(resolve));
+  globalActive++;
+  try { return await fn(); }
+  finally { globalActive--; globalQueue.shift()?.(); }
+}
+
+async function uploadOnce(imagePath: string, fileName: string, size: string): Promise<any> {
+  let tmp = '';
   try {
-    let model: any = (strapi as any).getModel(rootUid);
-    for (const attrName of pathToComponent) {
-      const compUid = model?.attributes?.[attrName]?.component;
-      if (!compUid) return null;
-      model = (strapi as any).getModel(compUid);
-    }
-    return model?.attributes ?? null;
-  } catch {
+    const { data } = await axios.get(`https://image.tmdb.org/t/p/${size}${imagePath}`, {
+      responseType: 'arraybuffer', timeout: 25000,
+      httpsAgent: new https.Agent({ keepAlive: true, family: 4 }),
+    });
+    tmp = path.join(os.tmpdir(), `${fileName}-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`);
+    await fs.promises.writeFile(tmp, Buffer.from(data));
+    const [file] = await strapi.plugin('upload').service('upload').upload({
+      data: {},
+      files: { path: tmp, filepath: tmp, name: `${fileName}.jpg`, originalFilename: `${fileName}.jpg`, type: 'image/jpeg', mimetype: 'image/jpeg', size: data.byteLength },
+    });
+    return file?.id ?? null;
+  } catch (e: any) {
+    console.error(`❌ Image upload failed [${fileName}]: ${e.message}`);
     return null;
+  } finally {
+    if (tmp) await fs.promises.unlink(tmp).catch(() => {});
   }
 }
 
-// Value ko schema ke field type ke hisaab se convert karta hai (string / text / blocks / integer / decimal)
-function coerceToAttr(value: any, attr: any): any {
-  if (value === null || value === undefined) return null;
-  switch (attr?.type) {
-    case 'blocks':
-      return formatToBlocks(String(value));
-    case 'integer':
-    case 'biginteger': {
-      const n = Math.round(Number(value));
-      return Number.isFinite(n) ? n : null;
+/** TMDB image -> Strapi media id. Global-limited + retries. Chhoti `size` = tez download + conversion. */
+async function uploadImage(imagePath: string | null | undefined, fileName: string, size = 'w500', attempts = 3): Promise<any> {
+  if (!imagePath) return null;
+  return withGlobalLimit(async () => {
+    for (let a = 1; a <= attempts; a++) {
+      const id = await uploadOnce(imagePath, fileName, size);
+      if (id) return id;
+      if (a < attempts) await sleep(1200 * a);
     }
-    case 'decimal':
-    case 'float': {
-      const n = Number(value);
-      return Number.isFinite(n) ? n : null;
-    }
-    case 'string': {
-      const s = String(value);
-      const max = attr.maxLength ?? 255; // Strapi string field default limit 255
-      return s.length > max ? s.slice(0, max - 1) + '…' : s;
-    }
-    default: {
-      const s = String(value);
-      return attr?.maxLength && s.length > attr.maxLength ? s.slice(0, attr.maxLength - 1) + '…' : s;
-    }
-  }
+    return null;
+  });
 }
 
-const formatToBlocks = (text?: string) => {
-  if (!text || text.trim() === '') return null;
-  return [{ type: 'paragraph', children: [{ type: 'text', text }] }];
-};
+// ---------- schema introspection (naming variance ke against resilient) ----------
+const getAttrs = (uid: string): Record<string, any> => (strapi as any).getModel(uid)?.attributes ?? {};
+const compAttrs = (compUid: string): Record<string, any> => (strapi as any).getModel(compUid)?.attributes ?? {};
 
-const createSlug = (title: string): string => title.toLowerCase().replace(/[^a-z0-9अ-ह]+/g, '-').replace(/(^-|-$)+/g, '');
+/** Diye candidates mein se jo pehla exact / case-insensitive / normalized match kare, uski asli key. */
+function findKey(attrs: Record<string, any>, candidates: string[]): string | null {
+  for (const c of candidates) if (attrs[c]) return c;
+  const keys = Object.keys(attrs);
+  for (const c of candidates) { const hit = keys.find((k) => k.toLowerCase() === c.toLowerCase()); if (hit) return hit; }
+  for (const c of candidates) { const hit = keys.find((k) => norm(k) === norm(c)); if (hit) return hit; }
+  return null;
+}
 
-// Chunks + explicit limit: warna Strapi default pagination ki wajah se zyadatar profiles miss ho jaate hain
-async function findCelebritiesByName(names: string[]): Promise<Map<string, string[]>> {
-  const map = new Map<string, string[]>();
-  const uniqueNames = [...new Set(names.filter(Boolean))];
-  if (uniqueNames.length === 0) return map;
+/** Candidates mein se jo pehla `type: 'component'` field mile: { key, compUid }. */
+function findComponent(attrs: Record<string, any>, candidates: string[]): { key: string; compUid: string } | null {
+  for (const c of candidates) {
+    const key = findKey(attrs, [c]);
+    if (key && attrs[key]?.type === 'component') return { key, compUid: attrs[key].component };
+  }
+  return null;
+}
 
-  for (let i = 0; i < uniqueNames.length; i += CELEBRITY_LOOKUP_CHUNK) {
-    const chunk = uniqueNames.slice(i, i + CELEBRITY_LOOKUP_CHUNK);
+/** Component ke media field ka naam + multiple flag. */
+function mediaField(attrs: Record<string, any> | null): { field: string; multiple: boolean } | null {
+  if (!attrs) return null;
+  const entries = Object.entries(attrs).filter(([, a]: any) => a?.type === 'media');
+  if (!entries.length) return null;
+  const preferred = entries.find(([n]) => /image|photo|poster|still|thumb/i.test(n)) ?? entries[0];
+  return { field: preferred[0], multiple: !!(preferred[1] as any).multiple };
+}
+
+/** enum value ko schema ke exact option se match karta hai (case/underscore/space ignore). */
+function matchEnum(value: any, attr: any): string | null {
+  if (!attr?.enum?.length || value == null) return null;
+  return attr.enum.find((opt: string) => norm(opt) === norm(value)) ?? null;
+}
+
+/** "string" (short text) ki Strapi mein hidden 255-char limit hoti hai chahe maxLength na likha ho. */
+function maxLen(attr: any): number {
+  if (!attr) return Infinity;
+  if (attr.maxLength) return attr.maxLength;
+  return attr.type === 'string' ? 255 : Infinity;
+}
+
+const isNumericAttr = (a: any) => ['integer', 'biginteger', 'decimal', 'float'].includes(a?.type);
+
+/**
+ * Value ko field ke ASLI type ke hisaab se fit karta hai: integer field mein 8.7 -> 9, string ki hidden 255 limit,
+ * metadescription jaisi maxLength, blocks vs plain text, enum exact match. Galat type/length par Strapi poora
+ * save reject kar deta hai, isliye har jagah yahi se guzarte hain.
+ */
+function fit(value: any, attr: any): any {
+  if (value === null || value === undefined || !attr) return value ?? null;
+  const t = attr.type;
+  if (['media', 'relation', 'component', 'dynamiczone'].includes(t)) return value;
+  if (isNumericAttr(attr)) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return null;
+    return ['integer', 'biginteger'].includes(t) ? Math.round(n) : n;
+  }
+  if (t === 'boolean') return !!value;
+  if (t === 'enumeration') return matchEnum(value, attr);
+  if (t === 'blocks') return typeof value === 'string' ? blocks(value) : value;
+  if (t === 'date' || t === 'datetime' || t === 'time') return value;
+  const s = String(value);
+  const max = maxLen(attr);
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
+}
+
+// ==========================================
+// 🤖 Gemini: translation + awards
+// ==========================================
+async function translateShort(strings: string[]): Promise<Map<string, string>> {
+  const unique = [...new Set(strings.filter((s) => s?.trim()))];
+  const map = new Map<string, string>();
+  if (!unique.length) return map;
+  const ai = await gemini(
+    `Translate each TV character-name or crew job-title below into natural Hindi (Devanagari). ` +
+    `Do not translate real people's proper names if any appear mixed in. Return ONLY JSON {"items":[...]} ` +
+    `with exactly ${unique.length} items, same order.\n\n${JSON.stringify(unique)}`
+  );
+  if (Array.isArray(ai?.items) && ai.items.length === unique.length) unique.forEach((s, i) => map.set(s, ai.items[i] ? String(ai.items[i]) : s));
+  else console.warn('⚠️ Cast/crew Hindi translation fail -> English text hi rahega');
+  return map;
+}
+
+async function translateReviews(comments: string[]): Promise<string[]> {
+  if (!comments.length) return comments;
+  const ai = await gemini(
+    `Translate each review below into natural Hindi (Devanagari), preserving meaning and tone; keep names unchanged. ` +
+    `Return ONLY JSON {"comments":[...]} with exactly ${comments.length} items, same order.\n\n${JSON.stringify(comments)}`
+  );
+  if (Array.isArray(ai?.comments) && ai.comments.length === comments.length) return ai.comments.map((c: any, i: number) => (c ? String(c) : comments[i]));
+  console.warn('⚠️ Review Hindi translation fail -> English comments hi rahenge');
+  return comments;
+}
+
+async function buildAwards(title: string, year: string, isHindi: boolean): Promise<any[]> {
+  const ai = await gemini(
+    `List up to ${LIMITS.awards} major real-world awards or nominations for the TV show "${title}" (${year || 'unknown year'}).
+For each, give: category (e.g. "Best Reality Series"), winnerName (person or show name), organization (e.g. "Emmy Awards"), year (YYYY), won (true/false).
+Return ONLY JSON: {"awards":[{"category":"...","winnerName":"...","organization":"...","year":"...","won":true}]}. If none known for sure, return {"awards":[]}. Do not guess.
+${isHindi ? 'Write category and organization in Hindi (Devanagari). Keep winnerName and year unchanged.' : 'Write everything in English.'}`
+  );
+  if (!Array.isArray(ai?.awards) || !ai.awards.length) return [];
+  console.log(`🏆 Gemini awards found: ${ai.awards.length}`);
+  return ai.awards.slice(0, LIMITS.awards);
+}
+
+/** Gemini award ko award component ke field-shape mein badalta hai. Teen common shapes handle hote hain. */
+function mapAward(a: any, at: Record<string, any>): any {
+  const e: any = {};
+  const put = (cands: string[], value: any) => { const k = findKey(at, cands); if (k) e[k] = fit(value, at[k]); };
+  if (findKey(at, ['award_category', 'award_name'])) {
+    // shape A: award_category/award_winnerName/award_organization/award_year/won
+    // shape B (tv_show_awards): award_name/award_organization/award_winnername/award_year/won
+    put(['award_category', 'award_name'], a.category);
+    put(['award_winnerName', 'award_winnername'], a.winnerName);
+    put(['award_organization'], a.organization);
+    put(['award_year'], a.year);
+    put(['won'], !!a.won);
+  } else {
+    // shape C (movie-style): title(organization)/category/year/name(winner)/awardStatus/iconType
+    put(['title'], a.organization || a.category);
+    put(['category'], a.category);
+    put(['year'], a.year);
+    put(['name'], a.winnerName);
+    put(['won'], !!a.won);
+    const st = findKey(at, ['awardStatus']);
+    if (st) { const m = matchEnum(a.won ? 'won' : 'nominated', at[st]); if (m) e[st] = m; }
+    const ic = findKey(at, ['iconType']);
+    if (ic) { const m = matchEnum('trophy', at[ic]) || matchEnum('star', at[ic]); if (m) e[ic] = m; }
+  }
+  return e;
+}
+
+// ==========================================
+// 👤 Cast/crew mapping
+// ==========================================
+async function findCelebrities(names: string[]): Promise<Map<string, string>> {
+  const map = new Map<string, string>();
+  const unique = [...new Set(names.filter(Boolean))];
+  for (let i = 0; i < unique.length; i += 100) {
     try {
-      const profiles = await strapi.documents(CELEBRITY_UID).findMany({
-        filters: { name: { $in: chunk } },
-        limit: 1000,
-      });
-      for (const profile of profiles) {
-        const key = String(profile.name).toLowerCase();
-        const existing = map.get(key) ?? [];
-        existing.push(profile.documentId);
-        map.set(key, existing);
-      }
-    } catch (err: any) {
-      console.error('❌ celebrity lookup failed:', err.message);
-    }
+      const rows = await strapi.documents(CELEB_UID).findMany({ filters: { name: { $in: unique.slice(i, i + 100) } }, limit: 1000 });
+      rows.forEach((r: any) => { const k = String(r.name).toLowerCase(); if (!map.has(k)) map.set(k, r.documentId); });
+    } catch (e: any) { console.error('❌ Celebrity lookup:', e.message); }
   }
   return map;
 }
 
-function mapPeople(people: any[] | undefined, celebrityMap: Map<string, string[]>, limit: number, allowImages: boolean = false) {
-  if (!people?.length) return [];
+/** Kai seasons ki lists mila kar dedupe: jo zyada seasons mein aaya wo pehle (lambe serials ka main cast upar aata hai). */
+function mergePeople(lists: any[][]): any[] {
+  const m = new Map<number, { p: any; count: number; first: number }>();
+  let order = 0;
+  for (const list of lists) for (const p of list ?? []) {
+    const cur = m.get(p.id);
+    if (cur) cur.count++; else m.set(p.id, { p, count: 1, first: order++ });
+  }
+  return [...m.values()].sort((a, b) => b.count - a.count || a.first - b.first).map((x) => x.p);
+}
 
-  return people.slice(0, limit).map((person) => {
-    const profileIds = celebrityMap.get(person.name?.toLowerCase()) ?? [];
-
-    const entry: any = { 
-      characterName: String(person.character || person.job || 'Unknown').substring(0, 200),
-      realName: String(person.name || 'Unknown'),
-      profile_not_exist: profileIds.length === 0
-    };
-
-    if (profileIds.length > 0) { entry.celebrities_profiles = [profileIds[0]]; }
-    if (allowImages && person.profile_path) { entry.tmdb_profile_path = person.profile_path; }
-
-    return entry;
+/** Cast entries. `characterName` free text -> Hindi mein translate ho sakta hai. `_img` sirf top N ko. */
+function mapCast(list: any[] = [], attrs: Record<string, any>, limit: number, imgLimit: number, celebs: Map<string, string>) {
+  return list.slice(0, limit).map((p, i) => {
+    const docId = celebs.get(String(p.name).toLowerCase());
+    const e: any = {};
+    if (attrs.characterName) e.characterName = fit(p.character || 'Unknown', attrs.characterName);
+    if (attrs.realName) e.realName = fit(p.name || 'Unknown', attrs.realName);
+    if (docId && attrs.celebrities_profiles) e.celebrities_profiles = [docId];
+    if (attrs.profile_not_exist) e.profile_not_exist = !docId;
+    e._img = i < imgLimit ? p.profile_path : null;
+    return e;
   });
 }
 
-function mapEpisodes(episodes: any[] | undefined, fallbackEpisodes?: any[]) {
-  if (!episodes?.length) return [];
-  const fbOf = (n: number) => fallbackEpisodes?.find((e: any) => e.episode_number === n);
-  return episodes.map((ep) => ({
-    episodes_number: Number(ep.episode_number),
-    title: String(ep.name || fbOf(ep.episode_number)?.name || ''),
-    description: String(ep.overview || fbOf(ep.episode_number)?.overview || ''),
-    duration: ep.runtime ? `${ep.runtime} min` : null,
-    release_date: ep.air_date || null,
-    rating: ep.vote_average ? Number(ep.vote_average) : null,
-    tmdb_still_path: ep.still_path || null 
-  }));
-}
-
-async function processInBatches(tasks: (() => Promise<void>)[], batchSize = 5) {
-    for (let i = 0; i < tasks.length; i += batchSize) {
-        const batch = tasks.slice(i, i + batchSize);
-        await Promise.all(batch.map(t => t())); 
+/** Crew entries. `characterName` agar enum (dropdown) hai to exact match, warna free text. */
+function mapCrew(list: any[] = [], attrs: Record<string, any>, limit: number, imgLimit: number, celebs: Map<string, string>) {
+  return list.slice(0, limit).map((p, i) => {
+    const docId = celebs.get(String(p.name).toLowerCase());
+    const e: any = {};
+    if (attrs.characterName) {
+      if (attrs.characterName.type === 'enumeration') {
+        const m = matchEnum(p.job, attrs.characterName);
+        if (m) e.characterName = m;
+        else console.warn(`⚠️ crew.characterName enum se match nahi hui: "${p.job}" (options: ${attrs.characterName.enum?.join(', ')})`);
+      } else {
+        e.characterName = fit(p.job || 'Crew', attrs.characterName);
+      }
     }
+    if (attrs.realName) e.realName = fit(p.name || 'Unknown', attrs.realName);
+    if (docId && attrs.celebrities_profiles) e.celebrities_profiles = [docId];
+    if (attrs.profile_not_exist) e.profile_not_exist = !docId;
+    e._img = i < imgLimit ? p.profile_path : null;
+    return e;
+  });
 }
 
 // ==========================================
-// 🚀 LIFECYCLE: BEFORE (Fetch TMDB Data)
+// 🚀 BEFORE: TMDB se poora data lao
 // ==========================================
 async function handleBefore(event: LifecycleEvent) {
   const { data } = event.params;
-  // 🔑 Trigger: TMDB ID (tmdb_id field) ya IMDb ID (imdb_id field) mein se koi ek bhara ho
   const tmdbIdInput = String(data.tmdb_id ?? '').trim();
   const imdbIdInput = String(data.imdb_id ?? '').trim();
-  if (!tmdbIdInput && !imdbIdInput) return;
+  if (!tmdbIdInput && !imdbIdInput) return; // ID khaali -> normal save
 
-  // 🔥 Strip relation objects to prevent [object Object] crash completely
-  delete data.genres;
-  delete data.categories;
-  delete data.languages;
-  delete data.tag;
-
-  if (!TMDB_API_KEY) return;
+  if (!TMDB_API_KEY) { console.error('❌ TMDB_API_KEY .env mein set nahi hai -> sync skip'); return; }
 
   try {
-    let currentLocale = data.language || 'en';
-    const safeLang = String(currentLocale).toLowerCase().trim();
-    const tmdbLang = safeLang === 'hi' ? 'hi-IN' : 'en-US';
+    const uid = event.model.uid;
+    const attrs = getAttrs(uid);
+    const code = String(data.language || 'en').toLowerCase().trim();
+    const isHindi = code === 'hi';
+    const lang = isHindi ? 'hi-IN' : 'en-US';
 
-    console.log(`🔍 TMDB fetch [${tmdbLang}] -> ${tmdbIdInput ? 'TMDB ID ' + tmdbIdInput : 'IMDb ID ' + imdbIdInput}`);
-
-    // Web shows = TV. TMDB ID mili to seedha use hogi, warna IMDb ID se dhundhenge.
-    const mediaType = 'tv' as MediaType;
     let tmdbId: number | null = null;
-    if (/^\d+$/.test(tmdbIdInput)) {
-      tmdbId = Number(tmdbIdInput);
-    } else if (imdbIdInput) {
-      const found = await tmdbGetWithRetry(`${TMDB_BASE_URL}/find/${imdbIdInput}?api_key=${TMDB_API_KEY}&external_source=imdb_id&language=${tmdbLang}`).catch(() => null);
+    if (/^\d+$/.test(tmdbIdInput)) tmdbId = Number(tmdbIdInput);
+    else if (imdbIdInput) {
+      const found = await tmdbGet(`${TMDB_BASE_URL}/find/${imdbIdInput}?api_key=${TMDB_API_KEY}&external_source=imdb_id&language=${lang}`);
       tmdbId = found?.tv_results?.[0]?.id ?? null;
     }
-    if (!tmdbId) { console.warn('⚠️ TMDB par TV show nahi mila -> ID check karo'); return; }
+    if (!tmdbId) { console.warn('⚠️ TMDB par ye TV show nahi mila (ID check karo) -> sync skip'); return; }
 
-    const details = await tmdbGetWithRetry(`${TMDB_BASE_URL}/${mediaType}/${tmdbId}?api_key=${TMDB_API_KEY}&language=${tmdbLang}&append_to_response=credits,videos,content_ratings`).catch(() => null);
-    if (!details) return;
+    console.log(`🔍 TMDB fetch [${lang}] tv/${tmdbId}`);
+    const [d, en] = await Promise.all([
+      tmdbGet(`${TMDB_BASE_URL}/tv/${tmdbId}?api_key=${TMDB_API_KEY}&language=${lang}&append_to_response=videos,content_ratings,external_ids,credits`),
+      lang !== 'en-US' ? tmdbGet(`${TMDB_BASE_URL}/tv/${tmdbId}?api_key=${TMDB_API_KEY}&language=en-US`) : Promise.resolve(null),
+    ]);
+    if (!d) { console.warn('⚠️ TMDB se TV show details nahi mile -> sync skip'); return; }
 
-        // 🇮🇳 Hindi (ya non-English) mode: jahan TMDB mein translation nahi hai wahan English fallback use hoga
-    const enDetails = tmdbLang !== 'en-US'
-      ? await tmdbGetWithRetry(`${TMDB_BASE_URL}/${mediaType}/${tmdbId}?api_key=${TMDB_API_KEY}&language=en-US`).catch(() => null)
-      : null;
+    // Title HAMESHA English mein: translation na ho to TMDB native script (Tamil/Telugu...) bhej deta hai
+    const title = en?.name || (lang === 'en-US' ? d.name : null) || data.title || 'Unknown Title';
+    const setF = (candidates: string[], value: any) => { const k = findKey(attrs, candidates); if (k && value != null) data[k] = fit(value, attrs[k]); };
+    const overview = hindiSafe(d.overview, isHindi) || en?.overview || '';
 
-    // Sirf wahi fields set hongi jo is content type ke schema mein hain (value type ke hisaab se convert hoti hai)
-    const modelAttrs: Record<string, any> = (strapi as any).getModel(event.model.uid)?.attributes ?? {};
-    const setField = (key: string, value: any) => { if (modelAttrs[key]) data[key] = coerceToAttr(value, modelAttrs[key]); };
+    setF(['title'], title);
+    if (!data.slug && attrs.slug) data.slug = createSlug(title);
+    setF(['description'], overview);
+    setF(['metadescription'], overview);
+    setF(['releasedate', 'releaseDate', 'realeaseDate', 'release_date'], d.first_air_date || null);
+    setF(['tagline'], d.tagline || en?.tagline || '');
+    setF(['country'], d.origin_country?.[0] || '');
+    setF(['trailer_id'], d.videos?.results?.find((v: any) => v.type === 'Trailer' && v.site === 'YouTube')?.key);
+    setF(['rating'], d.vote_average ?? null);
+    setF(['total_votes'], d.vote_count ?? 0);
+    setF(['production_company'], d.production_companies?.[0]?.name || '');
+    const rt = d.episode_run_time?.[0] || d.last_episode_to_air?.runtime;
+    const rtKey = findKey(attrs, ['runtime']);
+    if (rtKey && rt) data[rtKey] = isNumericAttr(attrs[rtKey]) ? rt : fit(`${rt} min`, attrs[rtKey]);
+    setF(['running_status'], ['Ended', 'Canceled'].includes(d.status) ? 'Completed' : 'Ongoing');
+    if (!String(data.imdb_id ?? '').trim()) setF(['imdb_id'], d.external_ids?.imdb_id || null);
 
-    const releaseDate = details.release_date || details.first_air_date || null;
-    setField('title', details.title || details.name || enDetails?.title || enDetails?.name || data.title);
-    setField('description', details.overview || enDetails?.overview || '');
-    setField('realeaseDate', releaseDate);   // web shows schema mein field ka naam "realeaseDate" (typo) hai
-    setField('releaseDate', releaseDate);    // agar kabhi sahi spelling wala field ho
-    setField('rating', details.vote_average ?? null);
-    setField('tagline', details.tagline || enDetails?.tagline || '');
-    setField('total_votes', details.vote_count != null ? String(details.vote_count) : '0');
-    setField('production_company', details.production_companies?.[0]?.name || '');
-    setField('country', details.origin_country?.[0] || '');
-    setField('runtime', details.episode_run_time?.[0] ? `${details.episode_run_time[0]} min` : (details.last_episode_to_air?.runtime ? `${details.last_episode_to_air.runtime} min` : null));
-    setField('running_status', (details.status === 'Ended' || details.status === 'Canceled') ? 'Completed' : 'Ongoing');
-    if (data.title && !data.slug) data.slug = createSlug(data.title);
-
-    const trailer = details.videos?.results?.find((v: any) => v.type === 'Trailer' && v.site === 'YouTube');
-    if (trailer) setField('trailer_id', trailer.key);
-
-    // age_rating (enum): TMDB content rating (India -> US -> pehla) schema ke enum se match ho tabhi set hoga
-    if (modelAttrs.age_rating?.enum?.length) {
-      const list: any[] = details.content_ratings?.results ?? [];
+    // age_rating (enum): TMDB content rating (India -> US -> pehla), enum se match hui tabhi
+    const ageKey = findKey(attrs, ['age_rating']);
+    if (ageKey && attrs[ageKey]?.enum?.length) {
+      const list: any[] = d.content_ratings?.results ?? [];
       const rated = (list.find((r) => r.iso_3166_1 === 'IN') || list.find((r) => r.iso_3166_1 === 'US') || list[0])?.rating;
-      const norm = (v: any) => String(v ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
-      const match = rated ? modelAttrs.age_rating.enum.find((v: string) => norm(v) === norm(rated)) : null;
-      if (match) data.age_rating = match;
-      else console.log(`ℹ️ age_rating: TMDB="${rated ?? 'none'}" enum se match nahi hua (enum: ${modelAttrs.age_rating.enum.join(', ')}) -> skip`);
+      const m = rated ? matchEnum(rated, attrs[ageKey]) : null;
+      if (m) data[ageKey] = m; else if (rated) console.log(`ℹ️ age_rating "${rated}" enum se match nahi hui (options: ${attrs[ageKey].enum.join(', ')})`);
     }
 
-    // MAIN CAST + ALL SEASONS CAST merge (celebrity lookup + (agar top-level cast/crew field ho to) uske liye)
-    let allCastRaw = [...(details.credits?.cast || [])];
-    let allCrewRaw = [...(details.credits?.crew || [])];
-    const seasonDetailsByNumber = new Map<number, any>();
-    const seasonEnByNumber = new Map<number, any>(); // English fallback (Hindi mode ke liye)
-    
-    if (mediaType === 'tv' && details.seasons) {
-      const validSeasons = details.seasons.filter((s: any) => s.season_number > 0);
-      setField('seasonNumber', validSeasons.length);
-      for (const season of validSeasons) {
-        const sDetails = await tmdbGetWithRetry(`${TMDB_BASE_URL}/tv/${tmdbId}/season/${season.season_number}?api_key=${TMDB_API_KEY}&language=${tmdbLang}&append_to_response=credits`).catch(() => null);
-        seasonDetailsByNumber.set(season.season_number, sDetails);
-        if (tmdbLang !== 'en-US') {
-          const enSeason = await tmdbGetWithRetry(`${TMDB_BASE_URL}/tv/${tmdbId}/season/${season.season_number}?api_key=${TMDB_API_KEY}&language=en-US`).catch(() => null);
-          seasonEnByNumber.set(season.season_number, enSeason);
-        }
-        if (sDetails?.credits?.cast) allCastRaw.push(...sDetails.credits.cast);
-        if (sDetails?.credits?.crew) allCrewRaw.push(...sDetails.credits.crew);
-      }
+    // genres (relation): ye seedha beforeCreate ke data mein set hoti hai -> documentId nahi, NUMERIC id chahiye
+    const genresKey = findKey(attrs, ['genres']);
+    if (genresKey && d.genres?.length) {
+      try {
+        const rows = await strapi.documents(GENRE_UID).findMany({ filters: { name: { $in: d.genres.map((g: any) => g.name) } } });
+        if (rows.length) data[genresKey] = rows.map((r: any) => r.id);
+      } catch { /* Genre content-type na ho to chup chaap skip */ }
     }
 
-    const uniqueCast = Array.from(new Map(allCastRaw.map(p => [p.id, p])).values());
-    const uniqueCrew = Array.from(new Map(allCrewRaw.map(p => [p.id, p])).values());
+    // ---------- seasons ----------
+    const seasonComp = findComponent(attrs, ['seasons', 'shows_seasons', 'series_seasons', 'tv_seasons']);
+    const topCastComp = findComponent(attrs, ['cast']);
+    const topCrewComp = findComponent(attrs, ['crew']);
+    let seasons: any[] = [];
+    let topCast: any[] = [];
+    let topCrew: any[] = [];
+    let reviews: any[] = [];
 
-    const allActorNames = [...uniqueCast.map(a => a.name), ...uniqueCrew.map(a => a.name)];
-    const celebrityMap = await findCelebritiesByName(allActorNames);
+    const valid = (d.seasons ?? []).filter((s: any) => s.season_number > 0);
+    setF(['total_seasons', 'seasonNumber', 'totalSeasons'], valid.length);
 
-    const complexDataToUpdate: any = {};
+    const details = await mapLimit(valid, SEASON_FETCH_CONCURRENCY, async (s: any) => ({
+      s,
+      cur: await tmdbGet(`${TMDB_BASE_URL}/tv/${tmdbId}/season/${s.season_number}?api_key=${TMDB_API_KEY}&language=${lang}&append_to_response=credits`),
+      en: lang !== 'en-US' ? await tmdbGet(`${TMDB_BASE_URL}/tv/${tmdbId}/season/${s.season_number}?api_key=${TMDB_API_KEY}&language=en-US`) : null,
+    }));
+    const failed = details.filter((x) => !x.cur).map((x) => x.s.season_number);
+    if (failed.length) console.error(`❌ Ye seasons TMDB se nahi aaye (inka episodes/cast khaali rahega, dobara save karo): ${failed.join(', ')}`);
 
-    if (uniqueCast.length) complexDataToUpdate.cast = mapPeople(uniqueCast, celebrityMap, TOP_CAST_LIMIT, true);
-    if (uniqueCrew.length) complexDataToUpdate.crew = mapPeople(uniqueCrew, celebrityMap, TOP_CREW_LIMIT, true);
+    const allCast = [d.credits?.cast ?? [], ...details.map((x) => x.cur?.credits?.cast ?? [])];
+    const allCrew = [d.credits?.crew ?? [], ...details.map((x) => x.cur?.credits?.crew ?? [])];
+    const celebs = await findCelebrities([...allCast, ...allCrew].flat().map((p: any) => p.name));
 
-    if (mediaType === 'tv' && details.seasons) {
-      const validSeasons = details.seasons.filter((s: any) => s.season_number > 0);
-      complexDataToUpdate.shows_seasons = validSeasons.map((season: any) => {
-        const sDetails = seasonDetailsByNumber.get(season.season_number) ?? null;
-        return {
-          season_number: season.season_number,
-          season_title: season.name || `Season ${season.season_number}`,
-          season_description: (season.overview || seasonEnByNumber.get(season.season_number)?.overview)
-            ? formatToBlocks(season.overview || seasonEnByNumber.get(season.season_number)?.overview)
-            : null,
-          season_releaseDate: season.air_date || null,
-          season_episodes: season.episode_count || 0,
-          season_rating: season.vote_average || 0,
-          season_votes: '0',
-          // 🔥 FIX: season ke cast/crew mein ab images bhi aayengi (allowImages = true)
-          cast: mapPeople(sDetails?.credits?.cast, celebrityMap, TOP_CAST_LIMIT, true),
-          crew: mapPeople(sDetails?.credits?.crew, celebrityMap, TOP_CREW_LIMIT, true),
-          episodes_list: mapEpisodes(sDetails?.episodes, seasonEnByNumber.get(season.season_number)?.episodes)
-        };
-      });
-    }
+    if (topCastComp) topCast = mapCast(mergePeople(allCast), compAttrs(topCastComp.compUid), LIMITS.cast, LIMITS.castImg, celebs);
+    if (topCrewComp) topCrew = mapCrew(mergePeople(allCrew), compAttrs(topCrewComp.compUid), LIMITS.crew, LIMITS.crewImg, celebs);
 
-    // 📝 TMDB reviews (sirf poori series ke hote hain; season-wise reviews TMDB mein nahi hain)
-    let tmdbReviews: any[] = [];
-    if (mediaType === 'tv') {
-      let rv = await tmdbGetWithRetry(`${TMDB_BASE_URL}/tv/${tmdbId}/reviews?api_key=${TMDB_API_KEY}&language=${tmdbLang}&page=1`).catch(() => null);
-      if (!rv?.results?.length && tmdbLang !== 'en-US') {
-        // Hindi reviews TMDB pe lagbhag hote hi nahi -> English reviews lo (baad mein Gemini Hindi mein translate karega)
-        rv = await tmdbGetWithRetry(`${TMDB_BASE_URL}/tv/${tmdbId}/reviews?api_key=${TMDB_API_KEY}&language=en-US&page=1`).catch(() => null);
-      }
-      tmdbReviews = (rv?.results ?? [])
-        .filter((r: any) => r?.content && String(r.content).trim())
-        .slice(0, MAX_REVIEWS)
-        .map((r: any) => ({
-          username: String(r.author_details?.username || r.author || 'Anonymous'),
-          rating: r.author_details?.rating ?? null,
-          comment: String(r.content).replace(/\r\n/g, '\n').trim().slice(0, MAX_REVIEW_LENGTH),
-        }));
-      console.log(`📝 TMDB reviews fetched: ${tmdbReviews.length}`);
-    }
+    if (seasonComp) {
+      const sAttrs = compAttrs(seasonComp.compUid);
+      const castAttrs = sAttrs.cast ? compAttrs(sAttrs.cast.component) : null;
+      const crewAttrs = sAttrs.crew ? compAttrs(sAttrs.crew.component) : null;
+      const epAttrs = sAttrs.episodes_list ? compAttrs(sAttrs.episodes_list.component) : null;
 
-    event.state = event.state || {};
-    event.state.lang = safeLang;
-    event.state.tmdbReviews = tmdbReviews;
-    event.state.tmdbComplexData = complexDataToUpdate;
-    event.state.tmdbImages = {
-      posterPath: details.poster_path,
-      backdropPath: details.backdrop_path,
-      slug: data.slug || 'web-show',
-      title: data.title
-    };
+      seasons = details.map(({ s, cur, en: enS }) => {
+        const season: any = {};
+        const setS = (k: string, v: any) => { if (sAttrs[k] && v != null) season[k] = fit(v, sAttrs[k]); };
+        setS('season_number', s.season_number);
+        setS('season_title', s.name || `Season ${s.season_number}`);
+        setS('season_releaseDate', s.air_date || null);
+        setS('season_episodes', s.episode_count || 0);
+        setS('season_rating', s.vote_average || 0);
+        setS('season_votes', 0);
+        if (sAttrs.season_description) setS('season_description', hindiSafe(s.overview, isHindi) || enS?.overview || '');
 
-  } catch (error: any) {
-    console.error("❌ ERROR IN handleBefore:", error.message);
-  }
-}
-
-
-// ==========================================
-// 2️⃣ handleAfter
-// ==========================================
-async function handleAfter(event: LifecycleEvent) {
-  const { tmdbComplexData, tmdbImages } = event.state || {};
-  const { documentId } = event.result || {}; 
-  const uid = event.model.uid;
-
-  if (!documentId || !tmdbComplexData) return;
-
-  try {
-    console.log(`⚙️ 2. Component Image Uploading Started...`);
-    const uploadTasks: (() => Promise<void>)[] = [];
-    const updatePayload: any = {};
-
-    // 🔥 Schema se detect: cast/crew kahan hain aur unka media field kaunsa hai
-    // (web shows mein cast/crew top-level par bhi hain aur har season ke andar bhi: shows_seasons.cast / shows_seasons.crew)
-    const topCastMedia = resolveMediaField(uid, ['cast']);
-    const topCrewMedia = resolveMediaField(uid, ['crew']);
-    const seasonCastMedia = resolveMediaField(uid, ['shows_seasons', 'cast']);
-    const seasonCrewMedia = resolveMediaField(uid, ['shows_seasons', 'crew']);
-    const epMedia = resolveMediaField(uid, ['shows_seasons', 'episodes_list']);
-
-    // ==========================================
-    // 📝 Reviews + 🏆 Awards (Gemini) — dono parallel mein
-    // ==========================================
-    const lang: string = event.state?.lang || 'en';
-    const isHindi = lang === 'hi';
-    const seriesTitle: string | undefined = tmdbImages?.title;
-    const rawReviews: any[] = event.state?.tmdbReviews ?? [];
-    // season_reviews season ke andar ho to wahan, warna top-level field mein (jo mile)
-    const seasonReviewAttrs = getComponentAttributes(uid, ['shows_seasons', 'season_reviews']);
-    const topReviewAttrs = seasonReviewAttrs ? null : getComponentAttributes(uid, ['season_reviews']);
-    const reviewAttrs = seasonReviewAttrs ?? topReviewAttrs;
-    if (!reviewAttrs) console.log('ℹ️ season_reviews schema mein nahi hai -> reviews skip');
-
-    const prepareReviews = async (): Promise<any[]> => {
-      if (!reviewAttrs || rawReviews.length === 0) return [];
-      let comments: string[] = rawReviews.map((r) => r.comment);
-
-      // Hindi select hai to Gemini se comments ka Hindi translation (TMDB reviews mostly English hote hain)
-      if (isHindi && GEMINI_API_KEY) {
-        const ai = await callGemini(
-          `Translate each review comment below into natural Hindi (Devanagari script). Keep the meaning, and keep names of shows and people unchanged. ` +
-          `Return ONLY valid JSON: {"comments": ["...", "..."]} with exactly ${comments.length} items in the same order.\n\n` +
-          JSON.stringify(comments)
-        );
-        if (Array.isArray(ai?.comments) && ai.comments.length === comments.length) {
-          comments = ai.comments.map((c: any, i: number) => (c ? String(c) : comments[i]));
-          console.log(`🇮🇳 Reviews Hindi mein translate hue: ${comments.length}`);
-        } else {
-          console.warn('⚠️ Review translation fail -> original (English) comments use ho rahe hain');
-        }
-      }
-
-      return rawReviews.map((r, i) => {
-        const entry: any = {};
-        if (reviewAttrs.username) entry.username = coerceToAttr(r.username, reviewAttrs.username);
-        if (reviewAttrs.rating) entry.rating = coerceToAttr(r.rating, reviewAttrs.rating);
-        if (reviewAttrs.comment) entry.comment = coerceToAttr(comments[i], reviewAttrs.comment);
-        return entry;
-      });
-    };
-
-    const prepareAwards = async (): Promise<any[] | null> => {
-      if (!GEMINI_API_KEY || !seriesTitle) return null;
-      const langNote = isHindi
-        ? 'Write award_category and award_organization in Hindi (Devanagari script). Keep award_winnerName and award_year unchanged.'
-        : 'Write everything in English.';
-      const ai = await callGemini(
-        `Find the major real-world awards won by the web series/movie "${seriesTitle}".
-Return ONLY a valid JSON object matching this exact structure:
-{ "awards": [ { "award_category": "Best Drama Series", "award_winnerName": "${seriesTitle}", "award_organization": "Emmy Awards", "award_year": "2019", "won": true } ] }
-Return up to 10 top awards. If none won, return {"awards": []}. Only include awards you are sure about. ${langNote} No markdown.`
-      );
-      if (ai && Array.isArray(ai.awards) && ai.awards.length > 0) {
-        console.log(`🏆 Gemini awards found: ${ai.awards.length}`);
-        return ai.awards;
-      }
-      console.log('🏆 Gemini: koi awards nahi mile');
-      return null;
-    };
-
-    const [awardsResult, reviewEntries] = await Promise.all([prepareAwards(), prepareReviews()]);
-    if (topReviewAttrs && reviewEntries.length > 0) updatePayload.season_reviews = reviewEntries;
-
-    // Awards: web shows mein top-level component "tv_show_awards" hai (award_name / award_winnername ...)
-    if (awardsResult) {
-      const showAwardAttrs = getComponentAttributes(uid, ['tv_show_awards']);
-      if (showAwardAttrs) {
-        updatePayload.tv_show_awards = awardsResult.map((a: any) => {
-          const e: any = {};
-          if (showAwardAttrs.award_name) e.award_name = coerceToAttr(a.award_category, showAwardAttrs.award_name);
-          if (showAwardAttrs.award_organization) e.award_organization = coerceToAttr(a.award_organization, showAwardAttrs.award_organization);
-          if (showAwardAttrs.award_winnername) e.award_winnername = coerceToAttr(a.award_winnerName, showAwardAttrs.award_winnername);
-          if (showAwardAttrs.award_year) e.award_year = coerceToAttr(a.award_year, showAwardAttrs.award_year);
-          if (showAwardAttrs.won) e.won = !!a.won;
-          return e;
-        });
-      } else if (getComponentAttributes(uid, ['awards'])) {
-        updatePayload.awards = awardsResult;
-      } else {
-        console.log('ℹ️ awards ke liye koi top-level field nahi mili -> skip');
-      }
-    }
-    console.log(`📝 Reviews ready: ${reviewEntries.length} (mode: ${SEASON_REVIEWS_MODE}, language: ${lang})`);
-
-    // Same actor kai seasons mein aata hai -> ek image sirf ek baar upload hogi, baaki jagah wahi id reuse
-    const imageCache = new Map<string, Promise<any>>();
-    const uploadCached = (imgPath: string, name: string): Promise<any> => {
-      if (!imageCache.has(imgPath)) imageCache.set(imgPath, uploadTMDBImageToStrapi(imgPath, name));
-      return imageCache.get(imgPath)!;
-    };
-
-    // people list ki copy banata hai, tmdb_profile_path hatata hai, aur top `maxImages` ki image upload queue mein daalta hai
-    const attachPeopleImages = (
-      list: any[] | undefined,
-      media: { field: string; multiple: boolean } | null,
-      maxImages: number,
-      prefix: string
-    ) => {
-      if (!list) return [];
-      return list.map((p: any, i: number) => {
-        const person = { ...p };
-        const imgPath = person.tmdb_profile_path;
-        delete person.tmdb_profile_path;
-        if (media && imgPath && i < maxImages) {
-          const realName = person.realName;
-          uploadTasks.push(async () => {
-            const id = await uploadCached(imgPath, `${prefix}-${createSlug(realName)}`);
-            if (id) person[media.field] = media.multiple ? [id] : id;
+        if (castAttrs) season.cast = mapCast(cur?.credits?.cast, castAttrs, LIMITS.cast, LIMITS.castImg, celebs);
+        if (crewAttrs) season.crew = mapCrew(cur?.credits?.crew, crewAttrs, LIMITS.crew, LIMITS.crewImg, celebs);
+        if (epAttrs) {
+          const numK = findKey(epAttrs, ['episodes_number', 'episode_number']);
+          const titleK = findKey(epAttrs, ['title', 'name']);
+          const descK = findKey(epAttrs, ['description', 'overview']);
+          const durK = findKey(epAttrs, ['duration', 'runtime']);
+          const relK = findKey(epAttrs, ['release_date', 'air_date']);
+          const ratK = findKey(epAttrs, ['rating', 'vote_average']);
+          season.episodes_list = (cur?.episodes ?? []).slice(0, LIMITS.epPerSeason).map((ep: any) => {
+            const fb = enS?.episodes?.find((x: any) => x.episode_number === ep.episode_number);
+            const e: any = {};
+            if (numK) e[numK] = fit(ep.episode_number, epAttrs[numK]);
+            if (titleK) e[titleK] = fit(ep.name || fb?.name || '', epAttrs[titleK]);
+            if (descK) e[descK] = fit(ep.overview || fb?.overview || '', epAttrs[descK]);
+            if (durK) e[durK] = ep.runtime ? (isNumericAttr(epAttrs[durK]) ? ep.runtime : fit(`${ep.runtime} min`, epAttrs[durK])) : null;
+            if (relK) e[relK] = ep.air_date || null;
+            if (ratK) e[ratK] = ep.vote_average ? fit(ep.vote_average, epAttrs[ratK]) : null;
+            e._img = ep.still_path || null;
+            return e;
           });
         }
-        return person;
+        return season;
       });
+    }
+
+    // ---------- reviews (TMDB mein sirf series-level) ----------
+    let rv = await tmdbGet(`${TMDB_BASE_URL}/tv/${tmdbId}/reviews?api_key=${TMDB_API_KEY}&language=${lang}`);
+    if (!rv?.results?.length && lang !== 'en-US') rv = await tmdbGet(`${TMDB_BASE_URL}/tv/${tmdbId}/reviews?api_key=${TMDB_API_KEY}&language=en-US`);
+    reviews = (rv?.results ?? [])
+      .filter((r: any) => r.content?.trim())
+      .slice(0, LIMITS.reviews)
+      .map((r: any) => ({
+        username: r.author_details?.username || r.author || 'Anonymous',
+        rating: r.author_details?.rating ?? null,
+        comment: String(r.content).replace(/\r\n/g, '\n').trim().slice(0, LIMITS.reviewLen),
+      }));
+
+    event.state = {
+      ...event.state, seasons, topCast, topCrew, reviews, isHindi, title,
+      poster: d.poster_path, backdrop: d.backdrop_path, slug: data.slug || 'show', year: (d.first_air_date || '').slice(0, 4),
     };
-
-    if (tmdbImages?.posterPath) {
-        uploadTasks.push(async () => {
-             const id = await uploadTMDBImageToStrapi(tmdbImages.posterPath, `${tmdbImages.slug}-poster`);
-             if (id) updatePayload.poster = id;
-        });
-    }
-    if (tmdbImages?.backdropPath) {
-        uploadTasks.push(async () => {
-             const id = await uploadTMDBImageToStrapi(tmdbImages.backdropPath, `${tmdbImages.slug}-backdrop`);
-             if (id) updatePayload.backdrop_poster = id;
-        });
-    }
-
-    // Top-level cast/crew (sirf tab jab content type mein ye fields hon)
-    if (topCastMedia && tmdbComplexData.cast) {
-      updatePayload.cast = attachPeopleImages(tmdbComplexData.cast, topCastMedia, MAX_CAST_IMAGES, 'cast');
-    }
-    if (topCrewMedia && tmdbComplexData.crew) {
-      updatePayload.crew = attachPeopleImages(tmdbComplexData.crew, topCrewMedia, MAX_CREW_IMAGES, 'crew');
-    }
-
-    // Seasons: season cast + season crew + episodes
-    if (tmdbComplexData.shows_seasons) {
-        updatePayload.shows_seasons = tmdbComplexData.shows_seasons.map((season: any) => {
-            const updatedSeason = { ...season };
-
-            updatedSeason.cast = attachPeopleImages(season.cast, seasonCastMedia, MAX_CAST_IMAGES, 'cast');
-            updatedSeason.crew = attachPeopleImages(season.crew, seasonCrewMedia, MAX_CREW_IMAGES, 'crew');
-
-            // 📝 Season reviews (TMDB reviews poori series ke hote hain -> SEASON_REVIEWS_MODE ke hisaab se daalte hain)
-            if (seasonReviewAttrs && reviewEntries.length > 0) {
-              const allSeasons = tmdbComplexData.shows_seasons;
-              const isFirst = season === allSeasons[0];
-              const isLast = season === allSeasons[allSeasons.length - 1];
-              const putHere =
-                SEASON_REVIEWS_MODE === 'all' ||
-                (SEASON_REVIEWS_MODE === 'first' && isFirst) ||
-                (SEASON_REVIEWS_MODE === 'last' && isLast);
-              if (putHere) updatedSeason.season_reviews = reviewEntries.map((r: any) => ({ ...r }));
-            }
-
-            if (updatedSeason.episodes_list) {
-                let epImageCount = 0;
-                updatedSeason.episodes_list = updatedSeason.episodes_list.map((ep: any) => {
-                    const updatedEp = { ...ep };
-                    if (updatedEp.tmdb_still_path) {
-                        if (epMedia && epImageCount < MAX_EPISODE_IMAGES_PER_SEASON) {
-                            const imgPath = updatedEp.tmdb_still_path;
-                            const epNum = updatedEp.episodes_number;
-                            const sNum = updatedSeason.season_number;
-                            uploadTasks.push(async () => {
-                                const id = await uploadTMDBImageToStrapi(imgPath, `ep-s${sNum}-e${epNum}`);
-                                if (id) updatedEp[epMedia.field] = epMedia.multiple ? [id] : id;
-                            });
-                            epImageCount++;
-                        }
-                        delete updatedEp.tmdb_still_path;
-                    }
-                    return updatedEp;
-                });
-            }
-            return updatedSeason;
-        });
-    }
-
-    console.log(`⏳ Parallel Uploading ${uploadTasks.length} Image tasks (unique images will upload once)...`);
-    await processInBatches(uploadTasks, 5);
-    console.log(`📸 Unique images uploaded: ${imageCache.size}`);
-
-    // 🔎 Debug: update se pehle payload ka hisaab
-    const hasMedia = (v: any) => (Array.isArray(v) ? v.length > 0 : !!v);
-    const countWithImage = (key: 'cast' | 'crew' | 'episodes_list', media: { field: string } | null) => {
-      if (!media) return 0;
-      return (updatePayload.shows_seasons ?? []).reduce(
-        (sum: number, s: any) => sum + (s[key] ?? []).filter((p: any) => hasMedia(p[media.field])).length,
-        0
-      );
-    };
-    const expCast = countWithImage('cast', seasonCastMedia);
-    const expCrew = countWithImage('crew', seasonCrewMedia);
-    const expEps = countWithImage('episodes_list', epMedia);
-    console.log(`🔎 Payload -> seasons: ${updatePayload.shows_seasons?.length ?? 0} | season cast with image: ${expCast} | season crew with image: ${expCrew} | episodes with image: ${expEps}`);
-
-    // Update document with the mapped components and images
-    await strapi.documents(uid as any).update({
-      documentId: documentId,
-      data: updatePayload,
-      status: 'draft'
-    });
-
-    // 🔍 Verify: DB se wapas padh ke dekho ki images actually link hui ya nahi
-    try {
-      const seasonPopulate: any = {};
-      if (seasonCastMedia) seasonPopulate.cast = { populate: [seasonCastMedia.field] };
-      if (seasonCrewMedia) seasonPopulate.crew = { populate: [seasonCrewMedia.field] };
-      if (epMedia) seasonPopulate.episodes_list = { populate: [epMedia.field] };
-
-      const saved: any = await strapi.documents(uid as any).findOne({
-        documentId,
-        status: 'draft',
-        populate: { shows_seasons: { populate: seasonPopulate } },
-      } as any);
-
-      const savedCount = (key: string, media: { field: string } | null) => {
-        if (!media) return 0;
-        return (saved?.shows_seasons ?? []).reduce(
-          (sum: number, s: any) => sum + (s[key] ?? []).filter((p: any) => hasMedia(p?.[media.field])).length,
-          0
-        );
-      };
-      console.log(
-        `🔍 VERIFY (DB) -> season cast with image: ${savedCount('cast', seasonCastMedia)}/${expCast} | crew: ${savedCount('crew', seasonCrewMedia)}/${expCrew} | episodes: ${savedCount('episodes_list', epMedia)}/${expEps}`
-      );
-    } catch (vErr: any) {
-      console.error('🔍 VERIFY failed:', vErr.message);
-    }
-
-    console.log(`✅✅ SUCCESS: Cast, Crew & Episode Images Successfully Linked!`);
-
-  } catch (err: any) {
-    console.error("❌ ERROR in handleAfter:", err.message);
+    console.log(`📦 TMDB ready: ${title} | seasons: ${seasons.length} | top cast: ${topCast.length} | top crew: ${topCrew.length} | reviews: ${reviews.length}`);
+  } catch (e: any) {
+    console.error('❌ handleBefore:', e.message);
   }
 }
 
 // ==========================================
-// 🚀 EXPORT HOOKS
+// 🚀 AFTER: 2-stage (text turant, images + Gemini background)
 // ==========================================
+async function handleAfter(event: LifecycleEvent, textOnly = false) {
+  const s = event.state || {};
+  const documentId = event.result?.documentId;
+  if (!documentId || !s.title) return;
+  const uid = event.model.uid;
+
+  try {
+    console.log(`⚙️ [${textOnly ? 'Stage 1: text' : 'Stage 2: images+Gemini'}] ${s.title}`);
+    const data: any = {};
+    const jobs: (() => Promise<void>)[] = [];
+
+    // Same image (jaise ek actor kai seasons mein) sirf ek baar upload hoti hai
+    const cache = new Map<string, Promise<any>>();
+    const up = (imgPath: string, name: string, size = 'w500', attempts = 3) => {
+      const k = `${imgPath}|${size}`;
+      if (!cache.has(k)) cache.set(k, uploadImage(imgPath, name, size, attempts));
+      return cache.get(k)!;
+    };
+    const attach = (target: any, media: { field: string; multiple: boolean } | null, imgPath: string | null | undefined, name: string) => {
+      if (textOnly || !imgPath || !media) return;
+      jobs.push(async () => { const id = await up(imgPath, name); if (id) target[media.field] = media.multiple ? [id] : id; });
+    };
+
+    const attrs = getAttrs(uid);
+
+    // poster/backdrop: Stage 1 mein bhi 1 attempt (save turant ho), Stage 2 mein retries ke saath
+    const posterKey = findKey(attrs, ['poster']);
+    const backdropKey = findKey(attrs, ['backdrop_poster', 'backdrop']);
+    if (posterKey && s.poster && !s.posterDone) { const id = await up(s.poster, `${s.slug}-poster`, 'w780', textOnly ? 1 : 3); if (id) data[posterKey] = id; }
+    if (backdropKey && s.backdrop && !s.backdropDone) { const id = await up(s.backdrop, `${s.slug}-backdrop`, 'w1280', textOnly ? 1 : 3); if (id) data[backdropKey] = id; }
+
+    // ---------- destinations schema se ----------
+    const seasonComp = findComponent(attrs, ['seasons', 'shows_seasons', 'series_seasons', 'tv_seasons']);
+    const sAttrs = seasonComp ? compAttrs(seasonComp.compUid) : {};
+    const topCastComp = findComponent(attrs, ['cast']);
+    const topCrewComp = findComponent(attrs, ['crew']);
+    const castAttrs = sAttrs.cast ? compAttrs(sAttrs.cast.component) : null;
+    const crewAttrs = sAttrs.crew ? compAttrs(sAttrs.crew.component) : null;
+    const topCastAttrs = topCastComp ? compAttrs(topCastComp.compUid) : null;
+    const topCrewAttrs = topCrewComp ? compAttrs(topCrewComp.compUid) : null;
+    const castMedia = mediaField(castAttrs), crewMedia = mediaField(crewAttrs);
+    const topCastMedia = mediaField(topCastAttrs), topCrewMedia = mediaField(topCrewAttrs);
+    const epMedia = sAttrs.episodes_list ? mediaField(compAttrs(sAttrs.episodes_list.component)) : null;
+
+    // reviews: season ke andar ho to wahan, warna top-level component
+    const seasonRevKey = findKey(sAttrs, ['season_reviews', 'reviews']);
+    const seasonRevAttrs = seasonRevKey && sAttrs[seasonRevKey]?.type === 'component' ? compAttrs(sAttrs[seasonRevKey].component) : null;
+    const topRevComp = seasonRevAttrs ? null : findComponent(attrs, ['season_reviews', 'show_reviews', 'tv_reviews']);
+    const reviewAttrs = seasonRevAttrs ?? (topRevComp ? compAttrs(topRevComp.compUid) : null);
+
+    // awards: top-level component ho to wahan, warna season ke andar
+    const topAwardComp = findComponent(attrs, ['tv_show_awards', 'awards', 'award']);
+    const seasonAwardKey = !topAwardComp ? findKey(sAttrs, ['awards', 'award']) : null;
+    const seasonAwardAttrs = seasonAwardKey && sAttrs[seasonAwardKey]?.type === 'component' ? compAttrs(sAttrs[seasonAwardKey].component) : null;
+    const awardAttrs = topAwardComp ? compAttrs(topAwardComp.compUid) : seasonAwardAttrs;
+
+    // ---------- Gemini: sirf Stage 2 (background) mein -> Stage 1 kabhi Gemini ki speed par nahi atakta ----------
+    const isHindi = !!s.isHindi;
+    const freeTextCrew = (a: Record<string, any> | null) => a?.characterName && a.characterName.type !== 'enumeration';
+    const translationsP = (isHindi && !textOnly)
+      ? translateShort([
+          ...(s.seasons ?? []).flatMap((sn: any) => (sn.cast ?? []).map((p: any) => p.characterName)),
+          ...(s.seasons ?? []).flatMap((sn: any) => (freeTextCrew(crewAttrs) ? (sn.crew ?? []).map((p: any) => p.characterName) : [])),
+          ...(s.topCast ?? []).map((p: any) => p.characterName),
+          ...(freeTextCrew(topCrewAttrs) ? (s.topCrew ?? []).map((p: any) => p.characterName) : []),
+        ])
+      : Promise.resolve(new Map<string, string>());
+    const awardsP = (!textOnly && awardAttrs) ? buildAwards(s.title, s.year, isHindi) : Promise.resolve([] as any[]);
+    const reviewsP = (async () => {
+      if (!reviewAttrs || !s.reviews?.length) return [] as any[];
+      const comments = (isHindi && GEMINI_KEY && !textOnly) ? await translateReviews(s.reviews.map((r: any) => r.comment)) : s.reviews.map((r: any) => r.comment);
+      return s.reviews.map((r: any, i: number) => {
+        const e: any = {};
+        if (reviewAttrs.username) e.username = fit(r.username, reviewAttrs.username);
+        if (reviewAttrs.rating) e.rating = r.rating != null ? fit(r.rating, reviewAttrs.rating) : null;
+        if (reviewAttrs.comment) e.comment = fit(comments[i], reviewAttrs.comment);
+        return e;
+      });
+    })();
+
+    const [translations, awards, reviewEntries] = await Promise.all([translationsP, awardsP, reviewsP]);
+    const tr = (str: string) => translations.get(str) ?? str;
+
+    // ---------- top-level cast / crew ----------
+    const finishPerson = (p: any, media: { field: string; multiple: boolean } | null, prefix: string, translate: boolean) => {
+      const { _img, ...rest } = p;
+      const person = translate && rest.characterName ? { ...rest, characterName: tr(rest.characterName) } : { ...rest };
+      attach(person, media, _img, `${prefix}-${createSlug(rest.realName || 'x')}`);
+      return person;
+    };
+    if (topCastComp && s.topCast?.length) data[topCastComp.key] = s.topCast.map((p: any) => finishPerson(p, topCastMedia, 'cast', true));
+    if (topCrewComp && s.topCrew?.length) data[topCrewComp.key] = s.topCrew.map((p: any) => finishPerson(p, topCrewMedia, 'crew', !!freeTextCrew(topCrewAttrs)));
+
+    // ---------- top-level awards / reviews ----------
+    if (topAwardComp && awards.length) data[topAwardComp.key] = awards.map((a: any) => mapAward(a, awardAttrs!));
+    if (topRevComp && reviewEntries.length) data[topRevComp.key] = reviewEntries;
+
+    // ---------- seasons ----------
+    if (seasonComp && s.seasons?.length) {
+      const pickSeason = (mode: string, i: number, n: number) => mode === 'all' || (mode === 'first' && i === 0) || (mode === 'last' && i === n - 1);
+      data[seasonComp.key] = s.seasons.map((season: any, i: number, all: any[]) => {
+        const out: any = { ...season };
+        if (castAttrs && season.cast) out.cast = season.cast.map((p: any) => finishPerson(p, castMedia, 'cast', true));
+        if (crewAttrs && season.crew) out.crew = season.crew.map((p: any) => finishPerson(p, crewMedia, 'crew', !!freeTextCrew(crewAttrs)));
+        if (season.episodes_list) {
+          let epImgs = 0;
+          out.episodes_list = season.episodes_list.map(({ _img, ...ep }: any) => {
+            if (_img && epImgs++ < LIMITS.epImg) attach(ep, epMedia, _img, `ep-s${season.season_number}-e${ep.episodes_number ?? ep.episode_number ?? ''}`);
+            return ep;
+          });
+        }
+        if (seasonRevKey && seasonRevAttrs && reviewEntries.length && pickSeason(REVIEWS_MODE, i, all.length)) out[seasonRevKey] = reviewEntries.map((r: any) => ({ ...r }));
+        if (seasonAwardKey && seasonAwardAttrs && awards.length && pickSeason(AWARDS_MODE, i, all.length)) out[seasonAwardKey] = awards.map((a: any) => mapAward(a, seasonAwardAttrs));
+        return out;
+      });
+    }
+
+    if (jobs.length) {
+      console.log(`⏳ Uploading ${jobs.length} images (global concurrency: ${IMAGE_CONCURRENCY})...`);
+      await Promise.all(jobs.map((j) => j()));
+    }
+
+    await strapi.documents(uid as any).update({ documentId, data, status: 'draft' });
+
+    if (textOnly) {
+      event.state.posterDone = !!(posterKey && data[posterKey]);
+      event.state.backdropDone = !!(backdropKey && data[backdropKey]);
+      console.log('✅ Stage 1 done (text saved, images/Gemini background mein aa rahe hain)');
+      return;
+    }
+    const failed = (await Promise.all([...cache.values()])).filter((r) => !r).length;
+    console.log(`✅✅ Stage 2 complete: ${s.title} | unique images: ${cache.size - failed}/${cache.size}${failed ? ' (⚠️ ' + failed + ' fail -> dobara save karke retry kar sakte ho)' : ''}`);
+  } catch (e: any) {
+    console.error(`❌ ERROR in ${textOnly ? 'Stage 1' : 'Stage 2'}:`, e.message);
+  }
+}
+
+// ==========================================
+// 🚀 HOOKS
+// ==========================================
+const syncing = new Set<string>(); // overlap roko
+
+async function afterHook(event: LifecycleEvent) {
+  const docId = event.result?.documentId;
+  if (!docId || !event.state?.title) return;
+
+  if (!RUN_IN_BACKGROUND) { await handleAfter(event); return; }
+  if (syncing.has(docId)) { console.warn(`⏳ [${docId}] pichla sync chal raha hai -> skip`); return; }
+  syncing.add(docId);
+
+  try { await handleAfter(event, true); } catch (e: any) { console.error('❌ Stage 1 error:', e.message); }
+
+  console.log(`🚀 [${docId}] Stage 2 background mein shuru`);
+  setImmediate(() => {
+    const t0 = Date.now();
+    handleAfter(event, false)
+      .catch((e: any) => console.error('❌ Background sync error:', e.message))
+      .finally(() => { syncing.delete(docId); console.log(`⏱️ [${docId}] Stage 2 complete: ${Math.round((Date.now() - t0) / 1000)}s`); });
+  });
+}
+
 export default {
   async beforeCreate(event: LifecycleEvent) { await handleBefore(event); },
   async beforeUpdate(event: LifecycleEvent) { await handleBefore(event); },
-  async afterCreate(event: LifecycleEvent) { await handleAfter(event); },
-  async afterUpdate(event: LifecycleEvent) { await handleAfter(event); }
+  async afterCreate(event: LifecycleEvent) { await afterHook(event); },
+  async afterUpdate(event: LifecycleEvent) { await afterHook(event); },
 };

@@ -26,12 +26,16 @@
     "src/**/*.json"
   ],
 
+ 
   "exclude": [
     "node_modules/",
     "build/",
     "dist/",
     ".cache/",
     ".tmp/",
+    ".strapi/",
+    // Python AI writer (has its own venv with .js files)
+    "ai-writer/",
 
     // Do not include admin files in the server compilation
     "src/admin/",
@@ -40,4 +44,4 @@
     // Do not include plugins in the server compilation
     "src/plugins/**"
   ]
-}
+ }

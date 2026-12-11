@@ -33,12 +33,6 @@
       "relation": "manyToMany",
       "target": "api::article.article",
       "mappedBy": "tags"
-    },
-    "news": {
-      "type": "relation",
-      "relation": "manyToMany",
-      "target": "api::news-item.news-item",
-      "mappedBy": "tags"
     }
   }
 }

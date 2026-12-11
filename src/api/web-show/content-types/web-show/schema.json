@@ -13,27 +13,24 @@
   "attributes": {
     "language": {
       "type": "enumeration",
-      "required": true,
-       "enum": [
-       "en",
-       "hi"
+      "enum": [
+        "en",
+        "hi"
       ]
     },
     "title": {
-      "type": "string",
-      "required": true
+      "type": "string"
     },
     "slug": {
       "type": "uid",
-      "targetField": "title",
-      "required": true
+      "targetField": "title"
     },
     "poster": {
       "type": "media",
       "multiple": false,
       "allowedTypes": [
-        "files",
-        "images"
+        "images",
+        "files"
       ]
     },
     "backdrop_poster": {
@@ -44,21 +41,20 @@
         "files"
       ]
     },
+    "metadescription": {
+      "type": "text",
+      "maxLength": 150
+    },
+    "description": {
+      "type": "richtext"
+    },
     "category": {
       "type": "relation",
       "relation": "oneToOne",
       "target": "api::category.category"
     },
     "releasedate": {
-      "type": "datetime"
-    },
-    "metadescription": {
-      "type": "text",
-      "maxLength": 160,
-      "required": true
-    },
-    "description": {
-      "type": "richtext"
+      "type": "date"
     },
     "tagline": {
       "type": "string"
@@ -66,14 +62,8 @@
     "country": {
       "type": "string"
     },
-    "genres": {
-      "type": "relation",
-      "relation": "oneToMany",
-      "target": "api::genre.genre"
-    },
     "trending": {
-      "type": "boolean",
-      "default": false
+      "type": "boolean"
     },
     "languages": {
       "type": "relation",
@@ -82,7 +72,7 @@
     },
     "age_rating": {
       "type": "enumeration",
-       "enum": [
+      "enum": [
         "U",
         "UA",
         "UA7+",
@@ -104,6 +94,17 @@
         "TV-MA"
       ]
     },
+    "genres": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::genre.genre"
+    },
+    "trailer_id": {
+      "type": "string"
+    },
+    "rating": {
+      "type": "decimal"
+    },
     "total_seasons": {
       "type": "integer"
     },
@@ -111,12 +112,6 @@
       "type": "component",
       "component": "movie-elements.where-to-watch",
       "repeatable": true
-    },
-    "trailer_id": {
-      "type": "string"
-    },
-    "rating": {
-      "type": "decimal"
     },
     "seasons": {
       "type": "component",
@@ -147,10 +142,19 @@
     "runtime": {
       "type": "string"
     },
-    "auther": {
+    "author": {
       "type": "relation",
       "relation": "oneToOne",
       "target": "plugin::users-permissions.user"
+    },
+    "web_show_reviews": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::web-show-review.web-show-review",
+      "mappedBy": "web_show"
+    },
+    "tmdb_id": {
+      "type": "string"
     }
   }
 }

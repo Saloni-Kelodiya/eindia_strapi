@@ -1,0 +1,163 @@
+{
+  "kind": "collectionType",
+  "collectionName": "ai_articles",
+  "info": {
+    "singularName": "ai-article",
+    "pluralName": "ai-articles",
+    "displayName": "AI Article",
+    "description": "Articles researched and drafted by the Python AI writer, edited here, then published as a normal Article (article_document_id links the two)"
+  },
+  "options": {
+    "draftAndPublish": true
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "h1": {
+      "type": "string",
+      "required": true
+    },
+    "meta_title": {
+      "type": "string",
+      "maxLength": 70
+    },
+    "slug": {
+      "type": "uid",
+      "targetField": "h1",
+      "required": true
+    },
+    "meta_description": {
+      "type": "text",
+      "maxLength": 170
+    },
+    "keywords": {
+      "type": "text"
+    },
+    "featured_image": {
+      "type": "media",
+      "multiple": false,
+      "allowedTypes": [
+        "images"
+      ]
+    },
+    "featured_image_alt": {
+      "type": "string"
+    },
+    "author": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "api::author.author"
+    },
+    "content": {
+      "type": "blocks"
+    },
+    "sources": {
+      "type": "component",
+      "component": "ai-article.source",
+      "repeatable": true
+    },
+    "faqs": {
+      "type": "component",
+      "component": "ai-article.faq",
+      "repeatable": true
+    },
+    "faq_schema": {
+      "type": "json"
+    },
+    "generation_status": {
+      "type": "enumeration",
+      "enum": [
+        "generating",
+        "ready",
+        "failed"
+      ],
+      "default": "ready"
+    },
+    "generation_error": {
+      "type": "text"
+    },
+    "editor_notes": {
+      "type": "text"
+    },
+    "generation_input": {
+      "type": "json"
+    },
+    "main_category": {
+      "type": "enumeration",
+      "enum": [
+        "news",
+        "article"
+      ]
+    },
+    "language": {
+      "type": "enumeration",
+      "enum": [
+        "en",
+        "hi"
+      ],
+      "default": "en"
+    },
+    "category": {
+      "type": "string"
+    },
+    "typecontent": {
+      "type": "enumeration",
+      "enum": [
+        "LatestNews",
+        "CelebrityNews",
+        "ViralNews"
+      ]
+    },
+    "related_to": {
+      "type": "enumeration",
+      "enum": [
+        "Movie Reviews",
+        "Music",
+        "Fashion",
+        "Awards"
+      ]
+    },
+    "summary": {
+      "type": "text"
+    },
+    "tags": {
+      "type": "text"
+    },
+    "genres": {
+      "type": "text"
+    },
+    "release_year": {
+      "type": "integer"
+    },
+    "rating": {
+      "type": "decimal"
+    },
+    "pros_1": {
+      "type": "string"
+    },
+    "pros_2": {
+      "type": "string"
+    },
+    "cons_1": {
+      "type": "string"
+    },
+    "cons_2": {
+      "type": "string"
+    },
+    "watching_platform": {
+      "type": "json"
+    },
+    "trending": {
+      "type": "boolean",
+      "default": false
+    },
+    "reading_time": {
+      "type": "integer"
+    },
+    "article_document_id": {
+      "type": "string"
+    },
+    "learned_at": {
+      "type": "datetime"
+    }
+  }
+}

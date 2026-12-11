@@ -204,11 +204,35 @@
       "target": "api::gallery.gallery",
       "mappedBy": "author"
     },
-    "news": {
+    "web_series_ratings": {
       "type": "relation",
       "relation": "oneToMany",
-      "target": "api::news-item.news-item",
-      "mappedBy": "Authors"
+      "target": "api::web-series-rating.web-series-rating",
+      "mappedBy": "user"
+    },
+    "tv_shows_ratings": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::tv-shows-rating.tv-shows-rating",
+      "mappedBy": "users_permissions_user"
+    },
+    "web_show_ratings": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::web-show-rating.web-show-rating",
+      "mappedBy": "user"
+    },
+    "web_show_reviews": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::web-show-review.web-show-review",
+      "mappedBy": "user"
+    },
+    "reels": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::reel.reel",
+      "mappedBy": "auther"
     }
   }
 }

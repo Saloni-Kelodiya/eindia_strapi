@@ -21,7 +21,9 @@
     "@strapi/provider-upload-aws-s3": "^5.33.0",
     "@strapi/provider-upload-local": "^5.55.1",
     "@strapi/strapi": "^5.31.3",
-    "better-sqlite3": "^12.6.2",
+    "baseline-browser-mapping": "^2.11.25",
+    "caniuse-lite": "^1.0.30001810",
+    "cheerio": "^1.2.0",
     "cheerio": "^1.2.0",
     "fs-extra": "^10.0.0",
     "mime-types": "^2.1.27",
@@ -29,7 +31,6 @@
     "react": "^18.0.0",
     "react-dom": "^18.0.0",
     "react-router-dom": "^6.0.0",
-    "sqlite3": "^5.1.7",
     "styled-components": "^6.0.0"
   },
   "devDependencies": {

@@ -23,7 +23,9 @@
       "multiple": false,
       "allowedTypes": [
         "images",
-        "files"
+        "files",
+        "videos",
+        "audios"
       ]
     },
     "description": {
@@ -68,8 +70,14 @@
         "hi"
       ]
     },
-    "wikipediaUrl": {
-      "type": "string"
+    "faqs": {
+      "type": "component",
+      "component": "web-series.faqs",
+      "repeatable": true
+    },
+    "metadescription": {
+      "type": "text",
+      "maxLength": 160
     }
   }
 }

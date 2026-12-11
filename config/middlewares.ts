@@ -55,10 +55,12 @@ export default [
       enabled: true,
       origin: [
         'http://localhost:3000',
+        'http://localhost:8081',
         'https://entertain-india.vercel.app',
         'https://entertainindia.vercel.app',
         'https://entertainindia.com',
         'https://entertainindia.in',
+
       ],
       headers: [
         'Content-Type',

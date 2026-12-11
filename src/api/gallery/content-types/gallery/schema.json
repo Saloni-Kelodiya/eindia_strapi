@@ -94,6 +94,15 @@
       "relation": "manyToOne",
       "target": "plugin::users-permissions.user",
       "inversedBy": "galleries"
+    },
+    "metadescription": {
+      "type": "text",
+      "maxLength": 160
+    },
+    "faqs": {
+      "type": "component",
+      "component": "web-series.faqs",
+      "repeatable": true
     }
   }
 }

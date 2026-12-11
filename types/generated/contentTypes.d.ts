@@ -503,6 +503,123 @@ export interface ApiAgeRatingAgeRating extends Struct.CollectionTypeSchema {
   };
 }
 
+export interface ApiAiArticleAiArticle extends Struct.CollectionTypeSchema {
+  collectionName: 'ai_articles';
+  info: {
+    description: 'Articles researched and drafted by the Python AI writer, edited here, then published as a normal Article (article_document_id links the two)';
+    displayName: 'AI Article';
+    pluralName: 'ai-articles';
+    singularName: 'ai-article';
+  };
+  options: {
+    draftAndPublish: true;
+  };
+  attributes: {
+    article_document_id: Schema.Attribute.String;
+    author: Schema.Attribute.Relation<'manyToOne', 'api::author.author'>;
+    category: Schema.Attribute.String;
+    cons_1: Schema.Attribute.String;
+    cons_2: Schema.Attribute.String;
+    content: Schema.Attribute.Blocks;
+    createdAt: Schema.Attribute.DateTime;
+    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    editor_notes: Schema.Attribute.Text;
+    faq_schema: Schema.Attribute.JSON;
+    faqs: Schema.Attribute.Component<'ai-article.faq', true>;
+    featured_image: Schema.Attribute.Media<'images'>;
+    featured_image_alt: Schema.Attribute.String;
+    firstPublishedAt: Schema.Attribute.DateTime;
+    generation_error: Schema.Attribute.Text;
+    generation_input: Schema.Attribute.JSON;
+    generation_status: Schema.Attribute.Enumeration<
+      ['generating', 'ready', 'failed']
+    > &
+      Schema.Attribute.DefaultTo<'ready'>;
+    genres: Schema.Attribute.Text;
+    h1: Schema.Attribute.String & Schema.Attribute.Required;
+    keywords: Schema.Attribute.Text;
+    language: Schema.Attribute.Enumeration<['en', 'hi']> &
+      Schema.Attribute.DefaultTo<'en'>;
+    learned_at: Schema.Attribute.DateTime;
+    locale: Schema.Attribute.String & Schema.Attribute.Private;
+    localizations: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::ai-article.ai-article'
+    > &
+      Schema.Attribute.Private;
+    main_category: Schema.Attribute.Enumeration<['news', 'article']>;
+    meta_description: Schema.Attribute.Text &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 170;
+      }>;
+    meta_title: Schema.Attribute.String &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 70;
+      }>;
+    pros_1: Schema.Attribute.String;
+    pros_2: Schema.Attribute.String;
+    publishedAt: Schema.Attribute.DateTime;
+    rating: Schema.Attribute.Decimal;
+    reading_time: Schema.Attribute.Integer;
+    related_to: Schema.Attribute.Enumeration<
+      ['Movie Reviews', 'Music', 'Fashion', 'Awards']
+    >;
+    release_year: Schema.Attribute.Integer;
+    slug: Schema.Attribute.UID<'h1'> & Schema.Attribute.Required;
+    sources: Schema.Attribute.Component<'ai-article.source', true>;
+    summary: Schema.Attribute.Text;
+    tags: Schema.Attribute.Text;
+    trending: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
+    typecontent: Schema.Attribute.Enumeration<
+      ['LatestNews', 'CelebrityNews', 'ViralNews']
+    >;
+    updatedAt: Schema.Attribute.DateTime;
+    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    watching_platform: Schema.Attribute.JSON;
+  };
+}
+
+export interface ApiAiLessonAiLesson extends Struct.CollectionTypeSchema {
+  collectionName: 'ai_lessons';
+  info: {
+    description: 'What the AI writer has learned from our editors. Every active lesson is followed in new articles. Edit, switch off (active = false) or delete any lesson; add your own with source = manual.';
+    displayName: 'AI Lesson';
+    pluralName: 'ai-lessons';
+    singularName: 'ai-lesson';
+  };
+  options: {
+    draftAndPublish: false;
+  };
+  attributes: {
+    active: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<true>;
+    article_title: Schema.Attribute.String;
+    createdAt: Schema.Attribute.DateTime;
+    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    lesson: Schema.Attribute.Text &
+      Schema.Attribute.Required &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 300;
+      }>;
+    locale: Schema.Attribute.String & Schema.Attribute.Private;
+    localizations: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::ai-lesson.ai-lesson'
+    > &
+      Schema.Attribute.Private;
+    publishedAt: Schema.Attribute.DateTime;
+    source: Schema.Attribute.Enumeration<
+      ['editor_edit', 'rewrite_note', 'manual']
+    > &
+      Schema.Attribute.DefaultTo<'manual'>;
+    updatedAt: Schema.Attribute.DateTime;
+    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+  };
+}
+
 export interface ApiArticleViewArticleView extends Struct.CollectionTypeSchema {
   collectionName: 'article_views';
   info: {
@@ -544,6 +661,7 @@ export interface ApiArticleArticle extends Struct.CollectionTypeSchema {
     draftAndPublish: true;
   };
   attributes: {
+    alt_version: Schema.Attribute.Relation<'oneToOne', 'api::article.article'>;
     Authors: Schema.Attribute.Relation<
       'manyToOne',
       'plugin::users-permissions.user'
@@ -561,6 +679,7 @@ export interface ApiArticleArticle extends Struct.CollectionTypeSchema {
     createdAt: Schema.Attribute.DateTime;
     createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
+    faqs: Schema.Attribute.Component<'web-series.faqs', true>;
     featured: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
     firstPublishedAt: Schema.Attribute.DateTime;
     gallery: Schema.Attribute.Relation<'manyToMany', 'api::gallery.gallery'>;
@@ -637,7 +756,7 @@ export interface ApiAuthorRequestAuthorRequest
     singularName: 'author-request';
   };
   options: {
-    draftAndPublish: false;
+    draftAndPublish: true;
   };
   attributes: {
     applicant: Schema.Attribute.Relation<
@@ -648,6 +767,7 @@ export interface ApiAuthorRequestAuthorRequest
     createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
     email: Schema.Attribute.Email;
+    firstPublishedAt: Schema.Attribute.DateTime;
     locale: Schema.Attribute.String & Schema.Attribute.Private;
     localizations: Schema.Attribute.Relation<
       'oneToMany',
@@ -720,9 +840,10 @@ export interface ApiAwardAward extends Struct.CollectionTypeSchema {
       Schema.Attribute.Private;
     date: Schema.Attribute.Date;
     description: Schema.Attribute.Blocks;
+    faqs: Schema.Attribute.Component<'web-series.faqs', true>;
     firstPublishedAt: Schema.Attribute.DateTime;
     host: Schema.Attribute.String;
-    image: Schema.Attribute.Media<'images' | 'files'>;
+    image: Schema.Attribute.Media<'images' | 'files' | 'videos' | 'audios'>;
     industry_category: Schema.Attribute.Relation<
       'manyToOne',
       'api::category.category'
@@ -732,6 +853,10 @@ export interface ApiAwardAward extends Struct.CollectionTypeSchema {
     localizations: Schema.Attribute.Relation<'oneToMany', 'api::award.award'> &
       Schema.Attribute.Private;
     location: Schema.Attribute.String;
+    metadescription: Schema.Attribute.Text &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 160;
+      }>;
     publishedAt: Schema.Attribute.DateTime;
     slug: Schema.Attribute.UID<'title'>;
     title: Schema.Attribute.String;
@@ -739,7 +864,6 @@ export interface ApiAwardAward extends Struct.CollectionTypeSchema {
     updatedAt: Schema.Attribute.DateTime;
     updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
-    wikipediaUrl: Schema.Attribute.String;
     year: Schema.Attribute.String;
   };
 }
@@ -827,6 +951,7 @@ export interface ApiCelebritiesProfileCelebritiesProfile
       'family-details.celebirity',
       false
     >;
+    faqs: Schema.Attribute.Component<'web-series.faqs', true>;
     firstPublishedAt: Schema.Attribute.DateTime;
     galleries: Schema.Attribute.Relation<'oneToMany', 'api::gallery.gallery'>;
     industry: Schema.Attribute.Relation<'oneToMany', 'api::industry.industry'>;
@@ -838,6 +963,10 @@ export interface ApiCelebritiesProfileCelebritiesProfile
       'api::celebrities-profile.celebrities-profile'
     > &
       Schema.Attribute.Private;
+    metadescription: Schema.Attribute.Text &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 160;
+      }>;
     movies: Schema.Attribute.Relation<'manyToMany', 'api::movie.movie'>;
     name: Schema.Attribute.String;
     personalLife: Schema.Attribute.Component<'personal-life.celebirity', false>;
@@ -857,6 +986,7 @@ export interface ApiCelebritiesProfileCelebritiesProfile
       'social-media-account.social-account',
       true
     >;
+    tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
     tagline: Schema.Attribute.String;
     tmdb_id: Schema.Attribute.String;
     total_awards: Schema.Attribute.BigInteger;
@@ -901,7 +1031,6 @@ export interface ApiCommentComment extends Struct.CollectionTypeSchema {
       ['pending', 'approved', 'rejected']
     > &
       Schema.Attribute.DefaultTo<'pending'>;
-    news: Schema.Attribute.Relation<'manyToOne', 'api::news-item.news-item'>;
     publishedAt: Schema.Attribute.DateTime;
     updatedAt: Schema.Attribute.DateTime;
     updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
@@ -946,6 +1075,47 @@ export interface ApiContactMessageContactMessage
   };
 }
 
+export interface ApiDescribePageDescribePage
+  extends Struct.CollectionTypeSchema {
+  collectionName: 'describe_pages';
+  info: {
+    displayName: 'DescribePage';
+    pluralName: 'describe-pages';
+    singularName: 'describe-page';
+  };
+  options: {
+    draftAndPublish: true;
+  };
+  attributes: {
+    createdAt: Schema.Attribute.DateTime;
+    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    description: Schema.Attribute.RichText;
+    faqs: Schema.Attribute.Component<'web-series.faqs', true>;
+    firstPublishedAt: Schema.Attribute.DateTime;
+    locale: Schema.Attribute.String & Schema.Attribute.Private;
+    localizations: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::describe-page.describe-page'
+    > &
+      Schema.Attribute.Private;
+    meta_description: Schema.Attribute.Text &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 220;
+      }>;
+    meta_title: Schema.Attribute.String &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 120;
+      }>;
+    pageName: Schema.Attribute.String;
+    publishedAt: Schema.Attribute.DateTime;
+    slug: Schema.Attribute.UID<'pageName'>;
+    updatedAt: Schema.Attribute.DateTime;
+    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+  };
+}
+
 export interface ApiGalleryGallery extends Struct.CollectionTypeSchema {
   collectionName: 'galleries';
   info: {
@@ -974,6 +1144,7 @@ export interface ApiGalleryGallery extends Struct.CollectionTypeSchema {
     description: Schema.Attribute.Text;
     event: Schema.Attribute.String;
     event_date: Schema.Attribute.Date;
+    faqs: Schema.Attribute.Component<'web-series.faqs', true>;
     fashionCategory: Schema.Attribute.Enumeration<
       [
         'red-carpet',
@@ -998,6 +1169,10 @@ export interface ApiGalleryGallery extends Struct.CollectionTypeSchema {
     > &
       Schema.Attribute.Private;
     location: Schema.Attribute.String;
+    metadescription: Schema.Attribute.Text &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 160;
+      }>;
     photos: Schema.Attribute.Component<'gallary.photo-item', true>;
     publishedAt: Schema.Attribute.DateTime;
     slug: Schema.Attribute.UID<'title'>;
@@ -1261,6 +1436,7 @@ export interface ApiMovieMovie extends Struct.CollectionTypeSchema {
     crewMembers: Schema.Attribute.Component<'movie-elements.crewmember', true>;
     description: Schema.Attribute.RichText;
     duration: Schema.Attribute.String;
+    faqs: Schema.Attribute.Component<'web-series.faqs', true>;
     firstPublishedAt: Schema.Attribute.DateTime;
     genres: Schema.Attribute.Relation<'manyToMany', 'api::genre.genre'>;
     language: Schema.Attribute.Enumeration<['en', 'hi']> &
@@ -1272,6 +1448,10 @@ export interface ApiMovieMovie extends Struct.CollectionTypeSchema {
     locale: Schema.Attribute.String & Schema.Attribute.Private;
     localizations: Schema.Attribute.Relation<'oneToMany', 'api::movie.movie'> &
       Schema.Attribute.Private;
+    metadescription: Schema.Attribute.Text &
+      Schema.Attribute.SetMinMaxLength<{
+        maxLength: 160;
+      }>;
     movie_review: Schema.Attribute.Component<
       'movie-elements.movie-review',
       true
@@ -1298,6 +1478,7 @@ export interface ApiMovieMovie extends Struct.CollectionTypeSchema {
       Schema.Attribute.DefaultTo<'released'>;
     similarMovies: Schema.Attribute.Relation<'oneToMany', 'api::movie.movie'>;
     slug: Schema.Attribute.UID<'title'>;
+    tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
     title: Schema.Attribute.String & Schema.Attribute.Required;
     tmdb_id: Schema.Attribute.String;
     totalVotes: Schema.Attribute.Integer & Schema.Attribute.DefaultTo<0>;
@@ -1342,64 +1523,6 @@ export interface ApiMusicGenreMusicGenre extends Struct.CollectionTypeSchema {
     updatedAt: Schema.Attribute.DateTime;
     updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
-  };
-}
-
-export interface ApiNewsItemNewsItem extends Struct.CollectionTypeSchema {
-  collectionName: 'news';
-  info: {
-    displayName: 'News';
-    pluralName: 'news';
-    singularName: 'news-item';
-  };
-  options: {
-    draftAndPublish: true;
-  };
-  attributes: {
-    Authors: Schema.Attribute.Relation<
-      'manyToOne',
-      'plugin::users-permissions.user'
-    >;
-    body: Schema.Attribute.RichText;
-    category: Schema.Attribute.Relation<'manyToMany', 'api::category.category'>;
-    comment: Schema.Attribute.Relation<'oneToMany', 'api::comment.comment'>;
-    createdAt: Schema.Attribute.DateTime;
-    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
-      Schema.Attribute.Private;
-    featured: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
-    firstPublishedAt: Schema.Attribute.DateTime;
-    h1_title: Schema.Attribute.String;
-    hero_image: Schema.Attribute.Media<'images' | 'files'>;
-    language: Schema.Attribute.Enumeration<['en', 'hi']>;
-    locale: Schema.Attribute.String & Schema.Attribute.Private;
-    localizations: Schema.Attribute.Relation<
-      'oneToMany',
-      'api::news-item.news-item'
-    > &
-      Schema.Attribute.Private;
-    meta_description: Schema.Attribute.Text;
-    meta_keywords: Schema.Attribute.String;
-    moderation_status: Schema.Attribute.Enumeration<
-      ['draft', 'published', 'pending', 'archived', 'rejected']
-    > &
-      Schema.Attribute.DefaultTo<'pending'>;
-    publishedAt: Schema.Attribute.DateTime;
-    slug: Schema.Attribute.UID<'title'>;
-    sponsored: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
-    summary: Schema.Attribute.Text;
-    tags: Schema.Attribute.Relation<'manyToMany', 'api::tag.tag'>;
-    title: Schema.Attribute.String &
-      Schema.Attribute.SetMinMaxLength<{
-        maxLength: 60;
-      }>;
-    trending: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
-    typecontent: Schema.Attribute.Enumeration<
-      ['LatestNews', 'CelebrityNews', 'ViralNews']
-    >;
-    updatedAt: Schema.Attribute.DateTime;
-    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
-      Schema.Attribute.Private;
-    views: Schema.Attribute.BigInteger;
   };
 }
 
@@ -1701,6 +1824,69 @@ export interface ApiRatingRating extends Struct.CollectionTypeSchema {
   };
 }
 
+export interface ApiReelReel extends Struct.CollectionTypeSchema {
+  collectionName: 'reels';
+  info: {
+    displayName: 'Reel';
+    pluralName: 'reels';
+    singularName: 'reel';
+  };
+  options: {
+    draftAndPublish: true;
+  };
+  attributes: {
+    auther: Schema.Attribute.Relation<
+      'manyToOne',
+      'plugin::users-permissions.user'
+    >;
+    caption: Schema.Attribute.Text;
+    category: Schema.Attribute.Enumeration<
+      [
+        'trending,',
+        ' bollywood,',
+        ' hollywood,',
+        ' south, ',
+        'ott,',
+        ' tv, ',
+        'music,',
+        ' celebrity,',
+        ' fashion, ',
+        'lifestyle,',
+        ' bhojpuri, ',
+        'event',
+      ]
+    > &
+      Schema.Attribute.DefaultTo<'trending,'>;
+    createdAt: Schema.Attribute.DateTime;
+    createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    cta_text: Schema.Attribute.String;
+    cta_url: Schema.Attribute.String;
+    duration: Schema.Attribute.Integer & Schema.Attribute.DefaultTo<0>;
+    featured: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
+    firstPublishedAt: Schema.Attribute.DateTime;
+    likes: Schema.Attribute.BigInteger;
+    locale: Schema.Attribute.String & Schema.Attribute.Private;
+    localizations: Schema.Attribute.Relation<'oneToMany', 'api::reel.reel'> &
+      Schema.Attribute.Private;
+    moderation_status: Schema.Attribute.Enumeration<
+      ['pending, ', 'published,', ' rejected']
+    > &
+      Schema.Attribute.DefaultTo<'pending, '>;
+    publishedAt: Schema.Attribute.DateTime;
+    seo_title: Schema.Attribute.String;
+    slug: Schema.Attribute.UID<'title'> & Schema.Attribute.Required;
+    thumbnail: Schema.Attribute.Media<'images'>;
+    title: Schema.Attribute.String & Schema.Attribute.Required;
+    trending: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
+    updatedAt: Schema.Attribute.DateTime;
+    updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
+      Schema.Attribute.Private;
+    video: Schema.Attribute.Media<'videos'> & Schema.Attribute.Required;
+    views: Schema.Attribute.BigInteger & Schema.Attribute.DefaultTo<'0'>;
+  };
+}
+
 export interface ApiReleaseYearReleaseYear extends Struct.CollectionTypeSchema {
   collectionName: 'release_years';
   info: {
@@ -1791,6 +1977,7 @@ export interface ApiShowShow extends Struct.CollectionTypeSchema {
     description: Schema.Attribute.RichText;
     faqs: Schema.Attribute.Component<'web-series.faqs', true>;
     firstPublishedAt: Schema.Attribute.DateTime;
+    gallery: Schema.Attribute.Component<'web-series.season-gallery', true>;
     genres: Schema.Attribute.Relation<'manyToMany', 'api::genre.genre'>;
     language: Schema.Attribute.Enumeration<['en', 'hi']> &
       Schema.Attribute.DefaultTo<'en'>;
@@ -1803,9 +1990,12 @@ export interface ApiShowShow extends Struct.CollectionTypeSchema {
       Schema.Attribute.Private;
     metadescription: Schema.Attribute.Text;
     poster: Schema.Attribute.Media<'images' | 'files'>;
+    production_company: Schema.Attribute.String;
     publishedAt: Schema.Attribute.DateTime;
     rating: Schema.Attribute.Decimal;
     realeaseDate: Schema.Attribute.Date;
+    releasedate: Schema.Attribute.Date;
+    runtime: Schema.Attribute.String;
     seasonNumber: Schema.Attribute.Integer;
     shows_reviews: Schema.Attribute.Relation<
       'oneToMany',
@@ -1814,7 +2004,10 @@ export interface ApiShowShow extends Struct.CollectionTypeSchema {
     shows_seasons: Schema.Attribute.Component<'seasons.seasons', true>;
     slug: Schema.Attribute.UID<'title'>;
     tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
+    tagline: Schema.Attribute.String;
     title: Schema.Attribute.String;
+    tmdb_id: Schema.Attribute.String;
+    total_votes: Schema.Attribute.String;
     trailer_id: Schema.Attribute.String;
     trending: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
     updatedAt: Schema.Attribute.DateTime;
@@ -2067,7 +2260,6 @@ export interface ApiTagTag extends Struct.CollectionTypeSchema {
     name: Schema.Attribute.String &
       Schema.Attribute.Required &
       Schema.Attribute.Unique;
-    news: Schema.Attribute.Relation<'manyToMany', 'api::news-item.news-item'>;
     publishedAt: Schema.Attribute.DateTime;
     slug: Schema.Attribute.UID<'name'> & Schema.Attribute.Required;
     updatedAt: Schema.Attribute.DateTime;
@@ -2536,7 +2728,7 @@ export interface ApiWebShowWebShow extends Struct.CollectionTypeSchema {
         'TV-MA',
       ]
     >;
-    auther: Schema.Attribute.Relation<
+    author: Schema.Attribute.Relation<
       'oneToOne',
       'plugin::users-permissions.user'
     >;
@@ -2551,8 +2743,7 @@ export interface ApiWebShowWebShow extends Struct.CollectionTypeSchema {
     firstPublishedAt: Schema.Attribute.DateTime;
     gallery: Schema.Attribute.Component<'web-series.season-gallery', true>;
     genres: Schema.Attribute.Relation<'oneToMany', 'api::genre.genre'>;
-    language: Schema.Attribute.Enumeration<['en', 'hi']> &
-      Schema.Attribute.Required;
+    language: Schema.Attribute.Enumeration<['en', 'hi']>;
     languages: Schema.Attribute.Relation<'oneToMany', 'api::language.language'>;
     locale: Schema.Attribute.String & Schema.Attribute.Private;
     localizations: Schema.Attribute.Relation<
@@ -2561,31 +2752,35 @@ export interface ApiWebShowWebShow extends Struct.CollectionTypeSchema {
     > &
       Schema.Attribute.Private;
     metadescription: Schema.Attribute.Text &
-      Schema.Attribute.Required &
       Schema.Attribute.SetMinMaxLength<{
-        maxLength: 160;
+        maxLength: 150;
       }>;
-    poster: Schema.Attribute.Media<'files' | 'images'>;
+    poster: Schema.Attribute.Media<'images' | 'files'>;
     production_company: Schema.Attribute.String;
     publishedAt: Schema.Attribute.DateTime;
     rating: Schema.Attribute.Decimal;
-    releasedate: Schema.Attribute.DateTime;
+    releasedate: Schema.Attribute.Date;
     runtime: Schema.Attribute.String;
     seasons: Schema.Attribute.Component<'seasons.seasons', true>;
-    slug: Schema.Attribute.UID<'title'> & Schema.Attribute.Required;
+    slug: Schema.Attribute.UID<'title'>;
     tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
     tagline: Schema.Attribute.String;
-    title: Schema.Attribute.String & Schema.Attribute.Required;
+    title: Schema.Attribute.String;
+    tmdb_id: Schema.Attribute.String;
     total_seasons: Schema.Attribute.Integer;
     total_votes: Schema.Attribute.String;
     trailer_id: Schema.Attribute.String;
-    trending: Schema.Attribute.Boolean & Schema.Attribute.DefaultTo<false>;
+    trending: Schema.Attribute.Boolean;
     updatedAt: Schema.Attribute.DateTime;
     updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
     watching_platform: Schema.Attribute.Component<
       'movie-elements.where-to-watch',
       true
+    >;
+    web_show_reviews: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::web-show-review.web-show-review'
     >;
   };
 }
@@ -3167,7 +3362,6 @@ export interface PluginUsersPermissionsUser
       Schema.Attribute.Private;
     location: Schema.Attribute.String;
     movies: Schema.Attribute.Relation<'oneToMany', 'api::movie.movie'>;
-    news: Schema.Attribute.Relation<'oneToMany', 'api::news-item.news-item'>;
     notifications: Schema.Attribute.Relation<
       'oneToMany',
       'api::notification.notification'
@@ -3184,6 +3378,7 @@ export interface PluginUsersPermissionsUser
     posts: Schema.Attribute.Relation<'oneToMany', 'api::post.post'>;
     provider: Schema.Attribute.String;
     publishedAt: Schema.Attribute.DateTime;
+    reels: Schema.Attribute.Relation<'oneToMany', 'api::reel.reel'>;
     resetPasswordToken: Schema.Attribute.String & Schema.Attribute.Private;
     role: Schema.Attribute.Relation<
       'manyToOne',
@@ -3195,6 +3390,10 @@ export interface PluginUsersPermissionsUser
     >;
     songs: Schema.Attribute.Relation<'oneToMany', 'api::song.song'>;
     tv_shows: Schema.Attribute.Relation<'oneToMany', 'api::show.show'>;
+    tv_shows_ratings: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::tv-shows-rating.tv-shows-rating'
+    >;
     updatedAt: Schema.Attribute.DateTime;
     updatedBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
       Schema.Attribute.Private;
@@ -3209,9 +3408,21 @@ export interface PluginUsersPermissionsUser
       'oneToMany',
       'api::web-series.web-series'
     >;
+    web_series_ratings: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::web-series-rating.web-series-rating'
+    >;
     web_series_reviews: Schema.Attribute.Relation<
       'oneToMany',
       'api::web-series-review.web-series-review'
+    >;
+    web_show_ratings: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::web-show-rating.web-show-rating'
+    >;
+    web_show_reviews: Schema.Attribute.Relation<
+      'oneToMany',
+      'api::web-show-review.web-show-review'
     >;
     web_stories: Schema.Attribute.Relation<
       'oneToMany',
@@ -3235,6 +3446,8 @@ declare module '@strapi/strapi' {
       'admin::user': AdminUser;
       'api::about.about': ApiAboutAbout;
       'api::age-rating.age-rating': ApiAgeRatingAgeRating;
+      'api::ai-article.ai-article': ApiAiArticleAiArticle;
+      'api::ai-lesson.ai-lesson': ApiAiLessonAiLesson;
       'api::article-view.article-view': ApiArticleViewArticleView;
       'api::article.article': ApiArticleArticle;
       'api::author-request.author-request': ApiAuthorRequestAuthorRequest;
@@ -3244,6 +3457,7 @@ declare module '@strapi/strapi' {
       'api::celebrities-profile.celebrities-profile': ApiCelebritiesProfileCelebritiesProfile;
       'api::comment.comment': ApiCommentComment;
       'api::contact-message.contact-message': ApiContactMessageContactMessage;
+      'api::describe-page.describe-page': ApiDescribePageDescribePage;
       'api::gallery.gallery': ApiGalleryGallery;
       'api::genre.genre': ApiGenreGenre;
       'api::global.global': ApiGlobalGlobal;
@@ -3253,7 +3467,6 @@ declare module '@strapi/strapi' {
       'api::movie-review.movie-review': ApiMovieReviewMovieReview;
       'api::movie.movie': ApiMovieMovie;
       'api::music-genre.music-genre': ApiMusicGenreMusicGenre;
-      'api::news-item.news-item': ApiNewsItemNewsItem;
       'api::newsletter.newsletter': ApiNewsletterNewsletter;
       'api::notification.notification': ApiNotificationNotification;
       'api::photo-post.photo-post': ApiPhotoPostPhotoPost;
@@ -3262,6 +3475,7 @@ declare module '@strapi/strapi' {
       'api::post.post': ApiPostPost;
       'api::profession.profession': ApiProfessionProfession;
       'api::rating.rating': ApiRatingRating;
+      'api::reel.reel': ApiReelReel;
       'api::release-year.release-year': ApiReleaseYearReleaseYear;
       'api::season.season': ApiSeasonSeason;
       'api::show.show': ApiShowShow;

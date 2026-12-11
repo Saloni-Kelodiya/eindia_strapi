@@ -22,7 +22,8 @@
     "user": {
       "type": "relation",
       "relation": "manyToOne",
-      "target": "plugin::users-permissions.user"
+      "target": "plugin::users-permissions.user",
+      "inversedBy": "web_series_ratings"
     },
     "season_number": {
       "type": "integer"

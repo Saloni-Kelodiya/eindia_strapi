@@ -22,7 +22,8 @@
     "users_permissions_user": {
       "type": "relation",
       "relation": "manyToOne",
-      "target": "plugin::users-permissions.user"
+      "target": "plugin::users-permissions.user",
+      "inversedBy": "tv_shows_ratings"
     },
     "season_number": {
       "type": "integer"

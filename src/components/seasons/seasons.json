@@ -109,9 +109,6 @@
     "season_trailer": {
       "type": "string"
     },
-    "season_title": {
-      "type": "string"
-    },
     "tag": {
       "type": "relation",
       "relation": "oneToOne",

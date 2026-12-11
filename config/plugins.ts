@@ -17,15 +17,16 @@ export default ({ env }) => ({
       },
     },
   },
-  
- upload: {
+
+  upload: {
     config: {
       provider: 'local',
       providerOptions: {
-        sizeLimit: 1000000000, // 1GB (default)
+        sizeLimit: 1000000000, // 1GB
       },
     },
   },
+
   'users-permissions': {
     config: {
       providers: {

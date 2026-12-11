@@ -150,6 +150,20 @@
     },
     "tmdb_id": {
       "type": "string"
+    },
+    "tag": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "api::tag.tag"
+    },
+    "faqs": {
+      "type": "component",
+      "component": "web-series.faqs",
+      "repeatable": true
+    },
+    "metadescription": {
+      "type": "text",
+      "maxLength": 160
     }
   }
 }

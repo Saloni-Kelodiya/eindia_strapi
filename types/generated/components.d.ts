@@ -1,12 +1,36 @@
 import type { Schema, Struct } from '@strapi/strapi';
 
+export interface AiArticleFaq extends Struct.ComponentSchema {
+  collectionName: 'components_ai_article_faqs';
+  info: {
+    description: 'A question/answer pair; used to build the FAQPage schema';
+    displayName: 'faq';
+  };
+  attributes: {
+    answer: Schema.Attribute.Text & Schema.Attribute.Required;
+    question: Schema.Attribute.String & Schema.Attribute.Required;
+  };
+}
+
+export interface AiArticleSource extends Struct.ComponentSchema {
+  collectionName: 'components_ai_article_sources';
+  info: {
+    description: 'A research source listed at the end of an AI article for fact-checking';
+    displayName: 'source';
+  };
+  attributes: {
+    title: Schema.Attribute.Text;
+    url: Schema.Attribute.Text & Schema.Attribute.Required;
+  };
+}
+
 export interface AwNomineesList extends Struct.ComponentSchema {
   collectionName: 'components_aw_nominees_lists';
   info: {
     displayName: 'NomineesList';
   };
   attributes: {
-    Image: Schema.Attribute.Media<'images' | 'files'>;
+    Image: Schema.Attribute.Media<'images' | 'files' | 'videos' | 'audios'>;
     Name: Schema.Attribute.String;
     SubTitle: Schema.Attribute.String;
   };
@@ -35,7 +59,9 @@ export interface AwardsAwardCategories extends Struct.ComponentSchema {
     categoryDescription: Schema.Attribute.String;
     categoryName: Schema.Attribute.String;
     NomineesList: Schema.Attribute.Component<'aw.nominees-list', true>;
-    winnerImage: Schema.Attribute.Media<'images' | 'files'>;
+    winnerImage: Schema.Attribute.Media<
+      'images' | 'files' | 'videos' | 'audios'
+    >;
     winnerSubTitle: Schema.Attribute.String;
     winnerTitle: Schema.Attribute.String;
   };
@@ -47,7 +73,10 @@ export interface AwardsNomineesList extends Struct.ComponentSchema {
     displayName: 'nomineesList';
   };
   attributes: {
-    image: Schema.Attribute.Media<'images' | 'files', true>;
+    image: Schema.Attribute.Media<
+      'images' | 'files' | 'videos' | 'audios',
+      true
+    >;
     name: Schema.Attribute.String;
     subTitle: Schema.Attribute.String;
   };
@@ -76,6 +105,8 @@ export interface CastCelebrityCast extends Struct.ComponentSchema {
       'api::celebrities-profile.celebrities-profile'
     >;
     characterName: Schema.Attribute.String;
+    image: Schema.Attribute.Media<'images' | 'files' | 'videos' | 'audios'>;
+    realName: Schema.Attribute.String;
   };
 }
 
@@ -499,7 +530,6 @@ export interface SeasonsSeasons extends Struct.ComponentSchema {
       'web-series.season-reviews',
       true
     >;
-    season_title: Schema.Attribute.String;
     season_trailer: Schema.Attribute.String;
     season_url: Schema.Attribute.String;
     season_votes: Schema.Attribute.String;
@@ -644,17 +674,6 @@ export interface TableTableRowsTableRows extends Struct.ComponentSchema {
     age: Schema.Attribute.String;
     name: Schema.Attribute.String;
     profession: Schema.Attribute.String;
-  };
-}
-
-export interface TagTags extends Struct.ComponentSchema {
-  collectionName: 'components_tag_tags';
-  info: {
-    displayName: 'Tags';
-  };
-  attributes: {
-    rank: Schema.Attribute.Integer;
-    tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
   };
 }
 
@@ -908,6 +927,8 @@ export interface WebStorySlide extends Struct.ComponentSchema {
 declare module '@strapi/strapi' {
   export namespace Public {
     export interface ComponentSchemas {
+      'ai-article.faq': AiArticleFaq;
+      'ai-article.source': AiArticleSource;
       'aw.nominees-list': AwNomineesList;
       'award.award': AwardAward;
       'awards.award-categories': AwardsAwardCategories;
@@ -943,7 +964,6 @@ declare module '@strapi/strapi' {
       'song-artists.song': SongArtistsSong;
       'song-singer.song-singer': SongSingerSongSinger;
       'table-table-rows.table-rows': TableTableRowsTableRows;
-      'tag.tags': TagTags;
       'tv-shows.tv-shows-awards': TvShowsTvShowsAwards;
       'tv-shows.tv-shows-reviews': TvShowsTvShowsReviews;
       'upcoming-projects.celebirity-projects': UpcomingProjectsCelebirityProjects;
