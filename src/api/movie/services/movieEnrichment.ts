@@ -53,7 +53,12 @@ async function fetchOmdb(imdbId: string) {
 /** Wikidata is queried by exact IMDb identifier (P345), never by title matching. */
 async function fetchWikidata(imdbId: string) {
   const query = `
-    SELECT ?item ?itemLabel ?inception ?countryLabel ?languageLabel ?genreLabel ?directorLabel
+    SELECT ?item ?itemLabel (SAMPLE(?inception) AS ?inception)
+      (GROUP_CONCAT(DISTINCT ?countryLabel; separator=" | ") AS ?countries)
+      (GROUP_CONCAT(DISTINCT ?languageLabel; separator=" | ") AS ?languages)
+      (GROUP_CONCAT(DISTINCT ?genreLabel; separator=" | ") AS ?genres)
+      (GROUP_CONCAT(DISTINCT ?directorLabel; separator=" | ") AS ?directors)
+      (GROUP_CONCAT(DISTINCT ?castLabel; separator=" | ") AS ?cast)
     WHERE {
       ?item wdt:P345 "${imdbId}".
       OPTIONAL { ?item wdt:P577 ?inception. }
@@ -61,8 +66,10 @@ async function fetchWikidata(imdbId: string) {
       OPTIONAL { ?item wdt:P364 ?language. }
       OPTIONAL { ?item wdt:P136 ?genre. }
       OPTIONAL { ?item wdt:P57 ?director. }
+      OPTIONAL { ?item wdt:P161 ?castMember. }
       SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
     }
+    GROUP BY ?item ?itemLabel
     LIMIT 1
   `;
   try {
@@ -83,10 +90,11 @@ async function fetchWikidata(imdbId: string) {
         wikidata_id: itemUri?.split('/').pop() || null,
         title: value('itemLabel'),
         inception: value('inception'),
-        country: value('countryLabel'),
-        original_language: value('languageLabel'),
-        genre: value('genreLabel'),
-        director: value('directorLabel'),
+        country: value('countries'),
+        original_language: value('languages'),
+        genres: value('genres'),
+        directors: value('directors'),
+        cast: value('cast'),
       },
     };
   } catch (error: any) {
@@ -148,9 +156,21 @@ export async function enrichMovieByDocumentId(documentId: string) {
     };
   }
 
+  const fieldSources: Record<string, string> = {};
+  if (omdbData) {
+    ['imdb_rating', 'imdb_votes', 'metascore', 'rotten_tomatoes_rating', 'certification', 'duration', 'description'].forEach((field) => {
+      if (data[field] !== undefined) fieldSources[field] = 'omdb';
+    });
+  }
+  if (wikidataData) {
+    if (data.wikidata_id !== undefined) fieldSources.wikidata_id = 'wikidata';
+    if (data.wikidata_facts !== undefined) fieldSources.wikidata_facts = 'wikidata';
+    if (data.country !== undefined && !fieldSources.country) fieldSources.country = 'wikidata';
+  }
   const sourceResults = {
     ...(movie.enrichment_sources || {}),
     imdb_id: imdbId,
+    field_sources: { ...((movie.enrichment_sources || {}).field_sources || {}), ...fieldSources },
     omdb: { status: omdb.status, fetched_at: new Date().toISOString(), message: omdb.message || null },
     wikidata: { status: wikidata.status, fetched_at: new Date().toISOString(), message: wikidata.message || null },
   };
