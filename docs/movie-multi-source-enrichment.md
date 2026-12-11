@@ -6,7 +6,7 @@ The Movie content type no longer performs synchronous TMDB-only enrichment durin
 
 - **IMDb ID (`imdb_id`) is the matching key.** It must be an exact ID such as `tt0133093`. We intentionally do not match by title because titles can repeat.
 - **OMDb** supplies IMDb rating, vote count, Metascore, Rotten Tomatoes rating (when listed), plot, runtime, country and certification.
-- **Wikidata** is queried by the exact IMDb identifier (property P345) for structured facts such as country, original language, genres, directors and cast where those facts exist.
+- **Wikidata** is queried by the exact IMDb identifier (property P345) for structured facts such as country, original language, genres, directors, cast and received awards (P166), including award year when the statement has a date qualifier.
 - **TMDB** is optional supplemental coverage for cast, crew, trailer ID and available budget/box-office fields. It is no longer the sole or primary source; the workflow also enriches IMDb-linked ratings and Wikidata facts.
 
 No provider is treated as complete or authoritative for every field. The service records provider status and field-level provenance in `enrichment_sources`.
@@ -47,4 +47,4 @@ The existing `tmdb_id` field is retained for compatibility and is resolved from 
 
 ## Important limitations
 
-This is a structured metadata enrichment workflow, not a guarantee that every Movie will have every field. OMDb coverage varies by title and plan; Wikidata is community-maintained and can be incomplete. It does not currently download poster/backdrop assets, create Strapi genre/language/celebrity relations, or invent missing awards or streaming-platform data. TMDB's available budget/revenue fields are mapped only when the existing box-office component is empty. Those should be added only with suitable licensed/official sources and verified matching rules.
+Movie awards are mapped into the existing repeatable `award` component only when it is empty. Wikidata's received-award statements are treated as wins; nominations are not inferred. Award year is included only when Wikidata supplies a date qualifier. This is a structured metadata enrichment workflow, not a guarantee that every Movie will have every field. OMDb coverage varies by title and plan; Wikidata is community-maintained and can be incomplete. It does not currently download poster/backdrop assets, create Strapi genre/language/celebrity relations, or invent missing awards or streaming-platform data. TMDB's available budget/revenue fields are mapped only when the existing box-office component is empty. Those should be added only with suitable licensed/official sources and verified matching rules.
