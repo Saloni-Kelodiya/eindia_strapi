@@ -87,7 +87,7 @@ async function fetchWikidata(imdbId: string) {
       (GROUP_CONCAT(DISTINCT ?genreLabel; separator=" | ") AS ?genres)
       (GROUP_CONCAT(DISTINCT ?directorLabel; separator=" | ") AS ?directors)
       (GROUP_CONCAT(DISTINCT ?castMemberLabel; separator=" | ") AS ?cast)
-      (GROUP_CONCAT(DISTINCT ?awardLabel; separator=" | ") AS ?awards)
+      (GROUP_CONCAT(DISTINCT ?awardInfo; separator=" | ") AS ?awards)
     WHERE {
       ?item wdt:P345 "${imdbId}".
       OPTIONAL { ?item wdt:P577 ?inception. }
@@ -96,7 +96,12 @@ async function fetchWikidata(imdbId: string) {
       OPTIONAL { ?item wdt:P136 ?genre. }
       OPTIONAL { ?item wdt:P57 ?director. }
       OPTIONAL { ?item wdt:P161 ?castMember. }
-      OPTIONAL { ?item wdt:P166 ?award. }
+      OPTIONAL {
+        ?item p:P166 ?awardStatement.
+        ?awardStatement ps:P166 ?award.
+        OPTIONAL { ?awardStatement pq:P585 ?awardDate. }
+        BIND(CONCAT(IF(BOUND(?awardDate), STR(YEAR(?awardDate)), ""), "::", STR(?awardLabel)) AS ?awardInfo)
+      }
       SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
     }
     GROUP BY ?item ?itemLabel
@@ -184,12 +189,17 @@ export async function enrichMovieByDocumentId(documentId: string) {
     if (!clean(movie.country) && !data.country && wikidataData.country) data.country = wikidataData.country;
     // Wikidata P166 identifies awards the work received. Preserve existing editorial awards.
     if ((!Array.isArray(movie.award) || movie.award.length === 0) && wikidataData.awards) {
-      const awardNames = String(wikidataData.awards).split(' | ').map((name: string) => name.trim()).filter(Boolean);
-      if (awardNames.length) {
-        data.award = awardNames.map((name: string) => ({
-          title: name.slice(0, 255),
-          name: name.slice(0, 255),
+      const awardItems = String(wikidataData.awards).split(' | ').map((item: string) => {
+        const [yearText, ...nameParts] = item.split('::');
+        const name = nameParts.join('::').trim();
+        return { name, year: /^\\d{4}$/.test(yearText) ? Number(yearText) : null };
+      }).filter((item: any) => item.name);
+      if (awardItems.length) {
+        data.award = awardItems.map((item: any) => ({
+          title: item.name.slice(0, 255),
+          name: item.name.slice(0, 255),
           category: 'Award',
+          ...(item.year ? { year: item.year } : {}),
           awardStatus: 'Won',
           iconType: 'gold',
         }));
