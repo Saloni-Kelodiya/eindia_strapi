@@ -50,6 +50,33 @@ async function fetchOmdb(imdbId: string) {
   }
 }
 
+
+/** TMDB is retained as an optional credits/trailer fallback, not the primary source. */
+async function fetchTmdb(movie: MovieRecord, imdbId: string) {
+  const key = process.env.TMDB_API_KEY?.trim();
+  if (!key) return { status: 'not_configured', data: null };
+  try {
+    let tmdbId = clean(movie.tmdb_id);
+    if (!tmdbId) {
+      const findUrl = new URL(`https://api.themoviedb.org/3/find/${encodeURIComponent(imdbId)}`);
+      findUrl.searchParams.set('external_source', 'imdb_id');
+      findUrl.searchParams.set('api_key', key);
+      const found: any = await getJson(findUrl.toString());
+      tmdbId = found?.movie_results?.[0]?.id ? String(found.movie_results[0].id) : null;
+    }
+    if (!tmdbId) return { status: 'not_found', data: null };
+
+    const detailsUrl = new URL(`https://api.themoviedb.org/3/movie/${encodeURIComponent(tmdbId)}`);
+    detailsUrl.searchParams.set('append_to_response', 'credits,videos');
+    detailsUrl.searchParams.set('api_key', key);
+    const data: any = await getJson(detailsUrl.toString());
+    return { status: 'success', data: { ...data, resolved_tmdb_id: tmdbId } };
+  } catch (error: any) {
+    strapi.log.warn(`[Movie Enrichment] TMDB supplemental lookup failed: ${error.message}`);
+    return { status: 'error', data: null, message: error.message };
+  }
+}
+
 /** Wikidata is queried by exact IMDb identifier (P345), never by title matching. */
 async function fetchWikidata(imdbId: string) {
   const query = `
@@ -113,14 +140,16 @@ export async function enrichMovieByDocumentId(documentId: string) {
     throw new Error('A valid IMDb ID (for example tt0133093) is required. Title-based matching is intentionally disabled to avoid duplicate movies.');
   }
 
-  const [omdb, wikidata] = await Promise.all([
+  const [omdb, wikidata, tmdb] = await Promise.all([
     fetchOmdb(imdbId),
     fetchWikidata(imdbId),
+    fetchTmdb(movie, imdbId),
   ]);
 
   const data: MovieRecord = {};
   const omdbData: any = omdb.data;
   const wikidataData: any = wikidata.data;
+  const tmdbData: any = tmdb.data;
 
   // Fill missing fields only. Existing editor-verified values are never overwritten.
   if (omdbData) {
@@ -148,12 +177,55 @@ export async function enrichMovieByDocumentId(documentId: string) {
 
   if (wikidataData) {
     if (!clean(movie.wikidata_id) && wikidataData.wikidata_id) data.wikidata_id = wikidataData.wikidata_id;
-    if (!clean(movie.country) && wikidataData.country) data.country = wikidataData.country;
+    if (!clean(movie.country) && !data.country && wikidataData.country) data.country = wikidataData.country;
     data.wikidata_facts = {
       ...(movie.wikidata_facts || {}),
       ...wikidataData,
       fetched_at: new Date().toISOString(),
     };
+  }
+
+  if (tmdbData) {
+    if (!clean(movie.tmdb_id) && tmdbData.resolved_tmdb_id) data.tmdb_id = tmdbData.resolved_tmdb_id;
+    if (!clean(movie.description) && !data.description && clean(tmdbData.overview)) data.description = clean(tmdbData.overview);
+    if (!clean(movie.duration) && !data.duration && tmdbData.runtime) data.duration = `${tmdbData.runtime} min`;
+    if (!clean(movie.country) && !data.country && Array.isArray(tmdbData.origin_country)) data.country = tmdbData.origin_country.join(', ');
+    if (!clean(movie.trailer_id)) {
+      const trailer = tmdbData.videos?.results?.find((video: any) => video.site === 'YouTube' && video.type === 'Trailer');
+      if (trailer?.key) data.trailer_id = trailer.key;
+    }
+    if (!Array.isArray(movie.cast) || movie.cast.length === 0) {
+      const cast = Array.isArray(tmdbData.credits?.cast) ? tmdbData.credits.cast : [];
+      if (cast.length) data.cast = cast.slice(0, 50).map((person: any) => ({
+        actor_name: String(person.name || 'Unknown').slice(0, 200),
+        characterName: String(person.character || 'Unknown').slice(0, 200),
+      }));
+    }
+    if (!Array.isArray(movie.crewMembers) || movie.crewMembers.length === 0) {
+      const crew = Array.isArray(tmdbData.credits?.crew) ? tmdbData.credits.crew : [];
+      const roleMap: Record<string, string> = {
+        Director: 'Director',
+        Producer: 'Producer',
+        Writer: 'Writer',
+        'Music Director': 'Music Director',
+        Cinematographer: 'Cinematographer',
+        Editor: 'Editor',
+      };
+      const selected = crew
+        .map((person: any) => {
+          const job = String(person.job || '');
+          const role = roleMap[job] || (job === 'Original Music Composer' ? 'Music Director' : null);
+          return role ? { name: String(person.name || 'Unknown').slice(0, 200), role } : null;
+        })
+        .filter(Boolean);
+      if (selected.length) data.crewMembers = selected.slice(0, 30);
+    }
+    if ((!Array.isArray(movie.boxOffice) || movie.boxOffice.length === 0) && (tmdbData.budget || tmdbData.revenue)) {
+      data.boxOffice = [{
+        ...(tmdbData.budget ? { budget: String(tmdbData.budget) } : {}),
+        ...(tmdbData.revenue ? { worldwideCollection: String(tmdbData.revenue) } : {}),
+      }];
+    }
   }
 
   const fieldSources: Record<string, string> = {};
@@ -167,15 +239,21 @@ export async function enrichMovieByDocumentId(documentId: string) {
     if (data.wikidata_facts !== undefined) fieldSources.wikidata_facts = 'wikidata';
     if (data.country !== undefined && !fieldSources.country) fieldSources.country = 'wikidata';
   }
+  if (tmdbData) {
+    ['tmdb_id', 'trailer_id', 'cast', 'crewMembers', 'boxOffice', 'duration', 'description', 'country'].forEach((field) => {
+      if (data[field] !== undefined && !fieldSources[field]) fieldSources[field] = 'tmdb';
+    });
+  }
   const sourceResults = {
     ...(movie.enrichment_sources || {}),
     imdb_id: imdbId,
     field_sources: { ...((movie.enrichment_sources || {}).field_sources || {}), ...fieldSources },
     omdb: { status: omdb.status, fetched_at: new Date().toISOString(), message: omdb.message || null },
     wikidata: { status: wikidata.status, fetched_at: new Date().toISOString(), message: wikidata.message || null },
+    tmdb: { status: tmdb.status, fetched_at: new Date().toISOString(), message: tmdb.message || null },
   };
-  const successfulSources = [omdb.status, wikidata.status].filter((status) => status === 'success').length;
-  const status = successfulSources === 2 ? 'completed' : successfulSources === 1 ? 'partial' : 'failed';
+  const successfulSources = [omdb.status, wikidata.status, tmdb.status].filter((status) => status === 'success').length;
+  const status = successfulSources >= 2 ? 'completed' : successfulSources === 1 ? 'partial' : 'failed';
 
   data.enrichment_sources = sourceResults;
   data.last_enriched_at = new Date().toISOString();
@@ -187,7 +265,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     documentId,
     imdbId,
     status,
-    sources: { omdb: omdb.status, wikidata: wikidata.status },
+    sources: { omdb: omdb.status, wikidata: wikidata.status, tmdb: tmdb.status },
     updatedFields: Object.keys(data).filter((field) => !['enrichment_sources', 'last_enriched_at', 'enrichment_status'].includes(field)),
     note: 'Only empty fields were filled. Existing values and relation fields were left unchanged.',
   };
