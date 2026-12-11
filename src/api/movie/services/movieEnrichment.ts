@@ -58,7 +58,7 @@ async function fetchWikidata(imdbId: string) {
       (GROUP_CONCAT(DISTINCT ?languageLabel; separator=" | ") AS ?languages)
       (GROUP_CONCAT(DISTINCT ?genreLabel; separator=" | ") AS ?genres)
       (GROUP_CONCAT(DISTINCT ?directorLabel; separator=" | ") AS ?directors)
-      (GROUP_CONCAT(DISTINCT ?castLabel; separator=" | ") AS ?cast)
+      (GROUP_CONCAT(DISTINCT ?castMemberLabel; separator=" | ") AS ?cast)
     WHERE {
       ?item wdt:P345 "${imdbId}".
       OPTIONAL { ?item wdt:P577 ?inception. }
@@ -158,7 +158,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
 
   const fieldSources: Record<string, string> = {};
   if (omdbData) {
-    ['imdb_rating', 'imdb_votes', 'metascore', 'rotten_tomatoes_rating', 'certification', 'duration', 'description'].forEach((field) => {
+    ['title', 'imdb_rating', 'imdb_votes', 'metascore', 'rotten_tomatoes_rating', 'certification', 'duration', 'description', 'country'].forEach((field) => {
       if (data[field] !== undefined) fieldSources[field] = 'omdb';
     });
   }
