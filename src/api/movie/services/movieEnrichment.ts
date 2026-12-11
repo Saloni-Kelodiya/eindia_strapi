@@ -100,9 +100,9 @@ async function fetchWikidata(imdbId: string) {
         ?item p:P166 ?awardStatement.
         ?awardStatement ps:P166 ?award.
         OPTIONAL { ?awardStatement pq:P585 ?awardDate. }
-        BIND(CONCAT(IF(BOUND(?awardDate), STR(YEAR(?awardDate)), ""), "::", STR(?awardLabel)) AS ?awardInfo)
       }
       SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+      BIND(CONCAT(IF(BOUND(?awardDate), STR(YEAR(?awardDate)), ""), "::", STR(?awardLabel)) AS ?awardInfo)
     }
     GROUP BY ?item ?itemLabel
     LIMIT 1
