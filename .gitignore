@@ -131,3 +131,7 @@ build
 .strapi-cloud.json
 .svn/
 git
+
+.env
+.env*
+!.env.example
