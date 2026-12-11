@@ -1,5 +1,3 @@
-import type { Core } from '@strapi/strapi';
-
 const UID = 'api::movie.movie';
 
 type MovieRecord = Record<string, any>;
@@ -14,11 +12,6 @@ function numberOrNull(value: unknown): number | null {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
   const parsed = Number(String(value).replace(/,/g, '').replace(/%/g, '').trim());
   return Number.isFinite(parsed) ? parsed : null;
-}
-
-function parseRuntime(value: unknown): number | null {
-  const match = typeof value === 'string' ? value.match(/(\\d+)/) : null;
-  return match ? Number(match[1]) : null;
 }
 
 function parseReleasedDate(value: unknown): string | null {
@@ -103,7 +96,7 @@ async function fetchWikidata(imdbId: string) {
 }
 
 export async function enrichMovieByDocumentId(documentId: string) {
-  const strapiInstance = strapi as Core.Strapi;
+  const strapiInstance = strapi as any;
   const movie = await strapiInstance.documents(UID).findOne({ documentId }) as MovieRecord | null;
   if (!movie) throw new Error('Movie document was not found.');
 
