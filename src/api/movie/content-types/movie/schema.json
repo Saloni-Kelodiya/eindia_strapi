@@ -204,6 +204,46 @@
       "type": "component",
       "component": "web-series.faqs",
       "repeatable": true
+    },
+    "imdb_id": {
+      "type": "string"
+    },
+    "wikidata_id": {
+      "type": "string"
+    },
+    "imdb_rating": {
+      "type": "decimal"
+    },
+    "imdb_votes": {
+      "type": "integer"
+    },
+    "metascore": {
+      "type": "integer"
+    },
+    "rotten_tomatoes_rating": {
+      "type": "string"
+    },
+    "certification": {
+      "type": "string"
+    },
+    "wikidata_facts": {
+      "type": "json"
+    },
+    "enrichment_sources": {
+      "type": "json"
+    },
+    "last_enriched_at": {
+      "type": "datetime"
+    },
+    "enrichment_status": {
+      "type": "enumeration",
+      "enum": [
+        "pending",
+        "partial",
+        "completed",
+        "failed"
+      ],
+      "default": "pending"
     }
   }
 }
