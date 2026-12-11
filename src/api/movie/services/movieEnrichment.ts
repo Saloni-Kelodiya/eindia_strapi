@@ -68,6 +68,7 @@ async function fetchTmdb(movie: MovieRecord, imdbId: string) {
 
     const detailsUrl = new URL(`https://api.themoviedb.org/3/movie/${encodeURIComponent(tmdbId)}`);
     detailsUrl.searchParams.set('append_to_response', 'credits,videos');
+    detailsUrl.searchParams.set('language', movie.language === 'hi' ? 'hi-IN' : 'en-US');
     detailsUrl.searchParams.set('api_key', key);
     const data: any = await getJson(detailsUrl.toString());
     return { status: 'success', data: { ...data, resolved_tmdb_id: tmdbId } };
@@ -154,7 +155,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
   // Fill missing fields only. Existing editor-verified values are never overwritten.
   if (omdbData) {
     if (!clean(movie.title)) data.title = clean(omdbData.Title);
-    if (!clean(movie.description)) data.description = clean(omdbData.Plot);
+    if (movie.language !== 'hi' && !clean(movie.description)) data.description = clean(omdbData.Plot);
     if (!clean(movie.releaseDate)) data.releaseDate = parseReleasedDate(omdbData.Released);
     if (!clean(movie.duration)) data.duration = clean(omdbData.Runtime);
     if (!clean(movie.country)) data.country = clean(omdbData.Country);
