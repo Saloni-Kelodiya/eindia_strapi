@@ -7,19 +7,19 @@ The Movie content type no longer performs synchronous TMDB-only enrichment durin
 - **IMDb ID (`imdb_id`) is the matching key.** It must be an exact ID such as `tt0133093`. We intentionally do not match by title because titles can repeat.
 - **OMDb** supplies IMDb rating, vote count, Metascore, Rotten Tomatoes rating (when listed), plot, runtime, country and certification.
 - **Wikidata** is queried by the exact IMDb identifier (property P345) for structured facts such as country, original language, genres, directors and cast where those facts exist.
-- TMDB is not called by this workflow.
+- **TMDB** is optional supplemental coverage for cast, crew, trailer ID and available budget/box-office fields. It is no longer the sole or primary source; the workflow also enriches IMDb-linked ratings and Wikidata facts.
 
 No provider is treated as complete or authoritative for every field. The service records provider status and field-level provenance in `enrichment_sources`.
 
 ## Configuration
 
-Add an OMDb API key to the Strapi environment:
+Add provider keys to the Strapi environment. OMDb and TMDB are optional; Wikidata needs no key:
 
 ```env
-OMDB_API_KEY=your_omdb_api_key
+OMDB_API_KEY=your_omdb_api_key\nTMDB_API_KEY=your_tmdb_api_key
 ```
 
-Wikidata does not require an API key. If OMDb is not configured or unavailable, Wikidata enrichment can still run and the movie is marked `partial` when at least one source succeeds.
+Wikidata does not require an API key. If OMDb or TMDB is not configured or unavailable, the remaining providers still run. The status is `completed` when at least two providers succeed, `partial` when one succeeds, and `failed` when none succeed.
 
 Check OMDb's current API plan and usage terms before using it in a commercial production workflow.
 
@@ -43,8 +43,8 @@ POST /api/movies/:documentId/enrich
 - `wikidata_facts`, `enrichment_sources`
 - `last_enriched_at`, `enrichment_status`
 
-The existing `tmdb_id` field is retained for backward compatibility; this enrichment workflow does not depend on it.
+The existing `tmdb_id` field is retained for compatibility and is resolved from IMDb ID when TMDB is configured.
 
 ## Important limitations
 
-This is a structured metadata enrichment workflow, not a guarantee that every Movie will have every field. OMDb coverage varies by title and plan; Wikidata is community-maintained and can be incomplete. It does not currently download poster/backdrop assets, create Strapi genre/language/celebrity relations, or invent missing box-office, awards or streaming-platform data. Those should be added only with suitable licensed/official sources and verified matching rules.
+This is a structured metadata enrichment workflow, not a guarantee that every Movie will have every field. OMDb coverage varies by title and plan; Wikidata is community-maintained and can be incomplete. It does not currently download poster/backdrop assets, create Strapi genre/language/celebrity relations, or invent missing awards or streaming-platform data. TMDB's available budget/revenue fields are mapped only when the existing box-office component is empty. Those should be added only with suitable licensed/official sources and verified matching rules.
