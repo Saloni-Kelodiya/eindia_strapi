@@ -87,6 +87,7 @@ async function fetchWikidata(imdbId: string) {
       (GROUP_CONCAT(DISTINCT ?genreLabel; separator=" | ") AS ?genres)
       (GROUP_CONCAT(DISTINCT ?directorLabel; separator=" | ") AS ?directors)
       (GROUP_CONCAT(DISTINCT ?castMemberLabel; separator=" | ") AS ?cast)
+      (GROUP_CONCAT(DISTINCT ?awardLabel; separator=" | ") AS ?awards)
     WHERE {
       ?item wdt:P345 "${imdbId}".
       OPTIONAL { ?item wdt:P577 ?inception. }
@@ -95,6 +96,7 @@ async function fetchWikidata(imdbId: string) {
       OPTIONAL { ?item wdt:P136 ?genre. }
       OPTIONAL { ?item wdt:P57 ?director. }
       OPTIONAL { ?item wdt:P161 ?castMember. }
+      OPTIONAL { ?item wdt:P166 ?award. }
       SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
     }
     GROUP BY ?item ?itemLabel
@@ -123,6 +125,7 @@ async function fetchWikidata(imdbId: string) {
         genres: value('genres'),
         directors: value('directors'),
         cast: value('cast'),
+        awards: value('awards'),
       },
     };
   } catch (error: any) {
@@ -179,6 +182,19 @@ export async function enrichMovieByDocumentId(documentId: string) {
   if (wikidataData) {
     if (!clean(movie.wikidata_id) && wikidataData.wikidata_id) data.wikidata_id = wikidataData.wikidata_id;
     if (!clean(movie.country) && !data.country && wikidataData.country) data.country = wikidataData.country;
+    // Wikidata P166 identifies awards the work received. Preserve existing editorial awards.
+    if ((!Array.isArray(movie.award) || movie.award.length === 0) && wikidataData.awards) {
+      const awardNames = String(wikidataData.awards).split(' | ').map((name: string) => name.trim()).filter(Boolean);
+      if (awardNames.length) {
+        data.award = awardNames.map((name: string) => ({
+          title: name.slice(0, 255),
+          name: name.slice(0, 255),
+          category: 'Award',
+          awardStatus: 'Won',
+          iconType: 'gold',
+        }));
+      }
+    }
     data.wikidata_facts = {
       ...(movie.wikidata_facts || {}),
       ...wikidataData,
@@ -238,6 +254,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
   if (wikidataData) {
     if (data.wikidata_id !== undefined) fieldSources.wikidata_id = 'wikidata';
     if (data.wikidata_facts !== undefined) fieldSources.wikidata_facts = 'wikidata';
+    if (data.award !== undefined) fieldSources.award = 'wikidata';
     if (data.country !== undefined && !fieldSources.country) fieldSources.country = 'wikidata';
   }
   if (tmdbData) {
