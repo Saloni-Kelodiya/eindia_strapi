@@ -169,7 +169,7 @@ async function fetchWikidataAwards(imdbId: string) {
       const awardUri = clean(row.award?.value);
       const awardName = clean(row.awardLabel?.value);
       const dateValue = clean(row.awardDate?.value);
-      const yearMatch = dateValue?.match(/\\d{4}/);
+      const yearMatch = dateValue?.match(/\d{4}/);
       if (!awardName) return null;
       return {
         title: awardName.slice(0, 255),
