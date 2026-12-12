@@ -325,7 +325,8 @@ export async function enrichMovieByDocumentId(documentId: string) {
     imdb_id: imdbId,
     field_sources: { ...((movie.enrichment_sources || {}).field_sources || {}), ...fieldSources },
     omdb: { status: omdb.status, fetched_at: new Date().toISOString(), message: omdb.message || null },
-    wikidata: { status: wikidata.status, fetched_at: new Date().toISOString(), message: wikidata.message || null },\n    wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString(), message: wikidataAwards.message || null },
+    wikidata: { status: wikidata.status, fetched_at: new Date().toISOString(), message: wikidata.message || null },
+    wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString(), message: wikidataAwards.message || null },
     tmdb: { status: tmdb.status, fetched_at: new Date().toISOString(), message: tmdb.message || null },
   };
   const successfulSources = [omdb.status, wikidata.status, wikidataAwards.status, tmdb.status].filter((status) => status === 'success').length;
