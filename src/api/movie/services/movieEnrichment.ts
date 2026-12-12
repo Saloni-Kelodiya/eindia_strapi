@@ -199,9 +199,10 @@ export async function enrichMovieByDocumentId(documentId: string) {
     throw new Error('A valid IMDb ID (for example tt0133093) is required. Title-based matching is intentionally disabled to avoid duplicate movies.');
   }
 
-  const [omdb, wikidata, tmdb] = await Promise.all([
+  const [omdb, wikidata, wikidataAwards, tmdb] = await Promise.all([
     fetchOmdb(imdbId),
     fetchWikidata(imdbId),
+    fetchWikidataAwards(imdbId),
     fetchTmdb(movie, imdbId),
   ]);
 
