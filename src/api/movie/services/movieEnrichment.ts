@@ -139,6 +139,56 @@ async function fetchWikidata(imdbId: string) {
   }
 }
 
+
+/**
+ * Fetch awards received by the exact Wikidata item linked to this IMDb ID.
+ * P166 represents awards received; it does not establish nominations.
+ */
+async function fetchWikidataAwards(imdbId: string) {
+  const query = `
+    SELECT DISTINCT ?award ?awardLabel ?awardDate WHERE {
+      ?item wdt:P345 "${imdbId}".
+      ?item p:P166 ?awardStatement.
+      ?awardStatement ps:P166 ?award.
+      OPTIONAL { ?awardStatement pq:P585 ?awardDate. }
+      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+    }
+    ORDER BY ?awardDate ?awardLabel
+    LIMIT 100
+  `;
+  try {
+    const url = new URL('https://query.wikidata.org/sparql');
+    url.searchParams.set('query', query);
+    url.searchParams.set('format', 'json');
+    const result: any = await getJson(url.toString(), {
+      Accept: 'application/sparql-results+json',
+      'User-Agent': 'EntertainIndia-MovieEnrichment/1.0 (movie metadata integration)',
+    });
+    const bindings = result?.results?.bindings || [];
+    const awards = bindings.map((row: any) => {
+      const awardUri = clean(row.award?.value);
+      const awardName = clean(row.awardLabel?.value);
+      const dateValue = clean(row.awardDate?.value);
+      const yearMatch = dateValue?.match(/\\d{4}/);
+      if (!awardName) return null;
+      return {
+        title: awardName.slice(0, 255),
+        name: awardName.slice(0, 255),
+        category: 'Award',
+        ...(yearMatch ? { year: Number(yearMatch[0]) } : {}),
+        awardStatus: 'Won',
+        iconType: 'gold',
+        sourceName: 'Wikidata',
+        ...(awardUri ? { sourceUrl: awardUri } : {}),
+      };
+    }).filter(Boolean);
+    return { status: awards.length ? 'success' : 'not_found', data: awards };
+  } catch (error: any) {
+    strapi.log.warn(`[Movie Enrichment] Wikidata awards failed: ${error.message}`);
+    return { status: 'error', data: null, message: error.message };
+  }
+}
+
 export async function enrichMovieByDocumentId(documentId: string) {
   const strapiInstance = strapi as any;
   const movie = await strapiInstance.documents(UID).findOne({ documentId }) as MovieRecord | null;
@@ -187,23 +237,20 @@ export async function enrichMovieByDocumentId(documentId: string) {
   if (wikidataData) {
     if (!clean(movie.wikidata_id) && wikidataData.wikidata_id) data.wikidata_id = wikidataData.wikidata_id;
     if (!clean(movie.country) && !data.country && wikidataData.country) data.country = wikidataData.country;
-    // Wikidata P166 identifies awards the work received. Preserve existing editorial awards.
-    if ((!Array.isArray(movie.award) || movie.award.length === 0) && wikidataData.awards) {
-      const awardItems = String(wikidataData.awards).split(' | ').map((item: string) => {
-        const [yearText, ...nameParts] = item.split('::');
-        const name = nameParts.join('::').trim();
-        return { name, year: /^\\d{4}$/.test(yearText) ? Number(yearText) : null };
-      }).filter((item: any) => item.name);
-      if (awardItems.length) {
-        data.award = awardItems.map((item: any) => ({
-          title: item.name.slice(0, 255),
-          name: item.name.slice(0, 255),
-          category: 'Award',
-          ...(item.year ? { year: item.year } : {}),
-          awardStatus: 'Won',
-          iconType: 'gold',
-        }));
-      }
+    // Merge Wikidata-reported wins without replacing existing editorial awards.
+    // Wikidata P166 means "award received"; nominations are never inferred.
+    if (Array.isArray(wikidataAwards.data) && wikidataAwards.data.length) {
+      const existingAwards = Array.isArray(movie.award) ? movie.award : [];
+      const awardKey = (item: any) =>
+        `${String(item.name || item.title || '').trim().toLowerCase()}|${item.year || ''}`;
+      const knownKeys = new Set(existingAwards.map(awardKey));
+      const newAwards = wikidataAwards.data.filter((item: any) => {
+        const key = awardKey(item);
+        if (knownKeys.has(key)) return false;
+        knownKeys.add(key);
+        return true;
+      });
+      if (newAwards.length) data.award = [...existingAwards, ...newAwards];
     }
     data.wikidata_facts = {
       ...(movie.wikidata_facts || {}),
@@ -277,10 +324,10 @@ export async function enrichMovieByDocumentId(documentId: string) {
     imdb_id: imdbId,
     field_sources: { ...((movie.enrichment_sources || {}).field_sources || {}), ...fieldSources },
     omdb: { status: omdb.status, fetched_at: new Date().toISOString(), message: omdb.message || null },
-    wikidata: { status: wikidata.status, fetched_at: new Date().toISOString(), message: wikidata.message || null },
+    wikidata: { status: wikidata.status, fetched_at: new Date().toISOString(), message: wikidata.message || null },\n    wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString(), message: wikidataAwards.message || null },
     tmdb: { status: tmdb.status, fetched_at: new Date().toISOString(), message: tmdb.message || null },
   };
-  const successfulSources = [omdb.status, wikidata.status, tmdb.status].filter((status) => status === 'success').length;
+  const successfulSources = [omdb.status, wikidata.status, wikidataAwards.status, tmdb.status].filter((status) => status === 'success').length;
   const status = successfulSources >= 2 ? 'completed' : successfulSources === 1 ? 'partial' : 'failed';
 
   data.enrichment_sources = sourceResults;
@@ -293,7 +340,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     documentId,
     imdbId,
     status,
-    sources: { omdb: omdb.status, wikidata: wikidata.status, tmdb: tmdb.status },
+    sources: { omdb: omdb.status, wikidata: wikidata.status, wikidata_awards: wikidataAwards.status, tmdb: tmdb.status },
     updatedFields: Object.keys(data).filter((field) => !['enrichment_sources', 'last_enriched_at', 'enrichment_status'].includes(field)),
     note: 'Only empty fields were filled. Existing values and relation fields were left unchanged.',
   };
