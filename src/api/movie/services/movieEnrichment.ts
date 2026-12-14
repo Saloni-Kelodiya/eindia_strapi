@@ -250,7 +250,6 @@ export async function enrichMovieByDocumentId(documentId: string) {
 
   fill('tmdb_id', tmdb.id, 'tmdb');
   fill('imdb_id', imdbId, 'tmdb_external_ids');
-  fill('wikidata_id', null, 'wikidata');
   fill('title', clean(details.title) || clean(details.original_title), 'tmdb');
   fill('slug', slug(clean(details.title) || clean(details.original_title) || movie.title), 'tmdb');
   fill('description', clean(details.overview) || clean(omdbData.Plot), 'tmdb/omdb');
@@ -286,7 +285,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     characterName: clean(p.character) || 'Unknown',
   }));
   if (!castExisting.length && castIncoming.length) {
-    const cast = castIncoming;
+    const cast: AnyRecord[] = castIncoming;
     const imageLimit = limiter(IMAGE_CONCURRENCY);
     await Promise.all((details.credits?.cast || []).slice(0, Math.min(MAX_CAST, 10)).map(async (p: any, i: number) => {
       if (!p.profile_path) return;
@@ -303,7 +302,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
   // Crew: only roles supported by the current component enum are saved.
   if (!Array.isArray(movie.crewMembers) || movie.crewMembers.length === 0) {
     const crewRaw = (details.credits?.crew || []).filter((p: any) => mapCrewRole(p.job)).slice(0, MAX_CREW);
-    const crew = crewRaw.map((p: any) => ({ name: clean(p.name) || 'Unknown', role: mapCrewRole(p.job) }));
+    const crew: AnyRecord[] = crewRaw.map((p: any) => ({ name: clean(p.name) || 'Unknown', role: mapCrewRole(p.job) }));
     const imageLimit = limiter(IMAGE_CONCURRENCY);
     await Promise.all(crewRaw.map(async (p: any, i: number) => {
       if (!p.profile_path) return;
