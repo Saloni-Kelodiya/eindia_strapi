@@ -4,7 +4,7 @@ import path from 'path';
 import https from 'https';
 import axios from 'axios';
 import { generateMovieSeo } from './movieSeo';
-import { fetchWikipediaAwardsFallback } from './movieAwards';
+import { fetchSerpAwardsFallback, fetchWikipediaAwardsFallback } from './movieAwards';
 
 const UID = 'api::movie.movie';
 type AnyRecord = Record<string, any>;
@@ -246,11 +246,16 @@ export async function enrichMovieByDocumentId(documentId: string) {
     tmdbGet(`/movie/${tmdb.id}/reviews`, { page: '1', language: 'en-US' }).catch((e) => ({ results: [], error: e.message })),
     tmdbGet(`/movie/${tmdb.id}/watch/providers`).catch((e) => ({ results: {}, error: e.message })),
   ]);
-  // Wikipedia + Gemini runs only when the existing award provider returned no records
-  // and the movie has no awards already saved in Strapi.
-  const wikipediaAwards = (!wikidataAwards.data?.length && !(movie.award || []).length)
-    ? await fetchWikipediaAwardsFallback({ title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) })
-    : { status: 'skipped', data: [], pageTitle: undefined, sourceUrl: undefined, message: 'Skipped because another source or existing movie data already contains awards.' };
+  // Awards fallback order: Wikidata -> SerpApi search evidence -> Wikipedia article.
+  // Existing editorial awards are preserved and prevent unnecessary paid searches.
+  const hasExistingAwards = (movie.award || []).length > 0;
+  const awardMovie = { title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) };
+  const serpAwards = (!wikidataAwards.data?.length && !hasExistingAwards)
+    ? await fetchSerpAwardsFallback(awardMovie)
+    : { status: 'skipped', data: [], sources: [], message: 'Skipped because Wikidata or existing movie data already contains awards.' };
+  const wikipediaAwards = (!wikidataAwards.data?.length && !serpAwards.data?.length && !hasExistingAwards)
+    ? await fetchWikipediaAwardsFallback(awardMovie)
+    : { status: 'skipped', data: [], pageTitle: undefined, sourceUrl: undefined, message: 'Skipped because a higher-priority source or existing movie data already contains awards.' };
   const omdbData = omdb.data || {};
   const data: AnyRecord = {};
   const sources: Record<string, string> = {};
@@ -408,13 +413,13 @@ export async function enrichMovieByDocumentId(documentId: string) {
   }
 
   // Use Wikidata first; Wikipedia + Gemini is a fallback only. Existing editorial awards are preserved.
-  const awardRows = wikidataAwards.data?.length ? wikidataAwards.data : (wikipediaAwards.data || []);
+  const awardRows = wikidataAwards.data?.length ? wikidataAwards.data : (serpAwards.data?.length ? serpAwards.data : (wikipediaAwards.data || []));
   if (awardRows.length) {
     const existing = Array.isArray(movie.award) ? movie.award : [];
     const merged = mergeUnique(existing, awardRows, (a) => `${normalize(a.title)}|${normalize(a.category)}|${a.year || ''}|${normalize(a.awardStatus)}|${normalize(a.name)}`);
     if (merged.length > existing.length) {
       data.award = merged;
-      sources.award = wikidataAwards.data?.length ? 'wikidata_p166' : 'wikipedia_gemini';
+      sources.award = wikidataAwards.data?.length ? 'wikidata_p166' : (serpAwards.data?.length ? 'serpapi_gemini' : 'wikipedia_gemini');
     }
   }
 
@@ -448,6 +453,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     tmdb: { status: 'success', tmdb_id: tmdb.id, fetched_at: new Date().toISOString() },
     omdb: { status: omdb.status, fetched_at: new Date().toISOString(), message: omdb.message || null },
     wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString(), message: wikidataAwards.message || null },
+    serpapi_awards: { status: serpAwards.status, fetched_at: new Date().toISOString(), sources: serpAwards.sources || [], records: serpAwards.data?.length || 0, message: serpAwards.message || null },
     wikipedia_awards: { status: wikipediaAwards.status, fetched_at: new Date().toISOString(), page_title: wikipediaAwards.pageTitle || null, source_url: wikipediaAwards.sourceUrl || null, records: wikipediaAwards.data?.length || 0, message: wikipediaAwards.message || null },
     tmdb_reviews: { status: reviews?.error ? 'error' : (reviews?.results?.length ? 'success' : 'not_found'), fetched_at: new Date().toISOString() },
     tmdb_watch_providers: { status: providers?.error ? 'error' : 'fetched', fetched_at: new Date().toISOString() },
