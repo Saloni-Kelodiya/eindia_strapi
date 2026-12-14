@@ -24,6 +24,7 @@ TMDB poster/backdrop and selected cast/crew images are downloaded and uploaded i
 TMDB_API_KEY=your_tmdb_api_key
 OMDB_API_KEY=your_omdb_api_key
 GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODELS=gemini-3.8-flash,gemini-3.5-flash
 IMAGE_CONCURRENCY=4
 ```
 
@@ -40,6 +41,17 @@ TMDB is required for title-based search and the primary movie metadata. OMDb and
 - TMDB user reviews are external user-submitted reviews, not EntertainIndia editorial reviews.
 - The Movie `language` field is the site's content language (`en`/`hi`); the `languages` relation stores the movie's spoken languages.
 - The existing `rating` relation is not automatically populated because the rating collection's intended editorial meaning is not established by its schema. Numeric provider ratings are stored in the dedicated rating fields instead.
+
+## Run enrichment again for an existing movie
+
+A manual enrichment route already exists:
+
+```http
+POST /api/movies/:documentId/enrich
+Authorization: Bearer YOUR_STRAPI_TOKEN
+```
+
+Use the Movie `documentId` (not the numeric database ID). The request returns the matched TMDB ID, status and fields updated. Make sure the authenticated role/token has permission to call the custom route.
 
 ## Status and diagnostics
 
