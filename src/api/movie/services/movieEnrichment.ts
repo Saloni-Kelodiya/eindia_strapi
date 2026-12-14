@@ -179,7 +179,7 @@ async function fetchOmdb(imdbId: string | null): Promise<any> {
 }
 async function fetchWikidataAwards(imdbId: string | null): Promise<any> {
   if (!imdbId) return { status: 'skipped_no_imdb_id', data: [] };
-  const query = `SELECT DISTINCT ?awardLabel ?awardDate WHERE { ?item wdt:P345 "${imdbId}". ?item p:P166 ?s. ?s ps:P166 ?award. OPTIONAL { ?s pq:P585 ?awardDate. } SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } ORDER BY ?awardDate LIMIT 100`;
+  const query = `SELECT DISTINCT ?award ?awardLabel ?awardDate WHERE { ?item wdt:P345 "${imdbId}". ?item p:P166 ?s. ?s ps:P166 ?award. OPTIONAL { ?s pq:P585 ?awardDate. } SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } ORDER BY ?awardDate LIMIT 100`;
   try {
     const url = new URL('https://query.wikidata.org/sparql');
     url.searchParams.set('query', query); url.searchParams.set('format', 'json');
@@ -188,7 +188,7 @@ async function fetchWikidataAwards(imdbId: string | null): Promise<any> {
       const title = clean(row.awardLabel?.value);
       if (!title) return null;
       const year = clean(row.awardDate?.value)?.match(/\d{4}/)?.[0];
-      return { title, name: title, category: 'Award', ...(year ? { year: Number(year) } : {}), awardStatus: 'Won', iconType: 'gold', sourceName: 'Wikidata' };
+      return { title, name: title, category: 'Award', ...(year ? { year: Number(year) } : {}), awardStatus: 'Won', iconType: 'gold', sourceName: 'Wikidata', ...(clean(row.award?.value) ? { sourceUrl: clean(row.award.value) } : {}) };
     }).filter(Boolean);
     return { status: awards.length ? 'success' : 'not_found', data: awards };
   } catch (e: any) { return { status: 'error', data: [], message: e.message }; }
@@ -337,7 +337,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
 
   // OTT availability from TMDB watch-provider feed. Provider names are matched to the
   // existing Strapi component enum; unsupported names are skipped instead of forcing invalid values.
-  const watchRegion = providers?.results?.IN || providers?.results?.US;
+  const watchRegion = providers?.results?.IN;
   if ((!movie.where_to_watch || movie.where_to_watch.length === 0) && watchRegion) {
     const allowedPlatforms = new Set([
       'Theaters', 'Netflix', 'Amazon Prime', 'JioHotstar', 'Zee5', 'SonyLiv', 'YouTube',
