@@ -218,7 +218,7 @@ function mergeUnique(existing: any[], incoming: any[], keyFn: (x: any) => string
 
 export async function enrichMovieByDocumentId(documentId: string) {
   const documents = (strapi as any).documents(UID);
-  const movie = await documents.findOne({ documentId }) as AnyRecord | null;
+  const movie = await documents.findOne({\n    documentId,\n    populate: ['poster', 'backdrop', 'genres', 'languages', 'release_year', 'age_rating', 'cast', 'crewMembers', 'boxOffice', 'movie_review', 'award', 'where_to_watch'],\n  }) as AnyRecord | null;
   if (!movie) throw new Error('Movie document was not found.');
 
   const tmdb = await identifyTmdb(movie);
