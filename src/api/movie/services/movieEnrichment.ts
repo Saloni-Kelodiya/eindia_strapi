@@ -1,3 +1,5 @@
+import { generateMovieSeo } from './movieSeo';
+
 const UID = 'api::movie.movie';
 
 type MovieRecord = Record<string, any>;
@@ -303,6 +305,40 @@ export async function enrichMovieByDocumentId(documentId: string) {
     }
   }
 
+
+  // Generate SEO metadata from collected facts; never overwrite editor-authored SEO fields.
+  const hasExistingFaqs = Array.isArray(movie.faqs) && movie.faqs.length > 0;
+  const needsSeoGeneration = !clean(movie.metadescription) || !hasExistingFaqs;
+  const seoContext = {
+    title: clean(movie.title) || clean(data.title),
+    synopsis: clean(movie.description) || clean(data.description) || clean(omdbData?.Plot) || clean(tmdbData?.overview),
+    releaseDate: clean(movie.releaseDate) || clean(data.releaseDate) || clean(omdbData?.Released) || clean(tmdbData?.release_date),
+    releaseYear: clean(movie.releaseDate)?.slice(0, 4) || clean(tmdbData?.release_date)?.slice(0, 4),
+    genres: Array.isArray(tmdbData?.genres) ? tmdbData.genres.map((item: any) => item?.name).filter(Boolean) : (wikidataData?.genres || null),
+    cast: Array.isArray(tmdbData?.credits?.cast) ? tmdbData.credits.cast.slice(0, 8).map((person: any) => person?.name).filter(Boolean) : [],
+    directors: Array.isArray(tmdbData?.credits?.crew) ? tmdbData.credits.crew.filter((person: any) => person?.job === 'Director').map((person: any) => person?.name).filter(Boolean) : (wikidataData?.directors || null),
+    runtime: clean(movie.duration) || clean(data.duration) || (tmdbData?.runtime ? `${tmdbData.runtime} min` : null),
+    country: clean(movie.country) || clean(data.country) || clean(wikidataData?.country),
+    language: movie.language === 'hi' ? 'Hindi' : (wikidataData?.original_language || 'English'),
+    certification: clean(movie.certification) || clean(data.certification),
+    imdbRating: movie.imdb_rating ?? data.imdb_rating ?? null,
+    ottAvailability: Array.isArray(movie.where_to_watch)
+      ? movie.where_to_watch.map((item: any) => ({ platform: item?.platform, status: item?.watch_status })).filter((item: any) => item.platform)
+      : [],
+  };
+  const seoResult = needsSeoGeneration
+    ? await generateMovieSeo(seoContext, movie.language === 'hi' ? 'Hindi' : 'English')
+    : { status: 'skipped', data: null, message: 'SEO fields already contain editorial content.' };
+
+  if (seoResult.status === 'success' && seoResult.data) {
+    if (!clean(movie.metadescription) && seoResult.data.metaDescription) {
+      data.metadescription = seoResult.data.metaDescription;
+    }
+    if (!hasExistingFaqs && seoResult.data.faqs.length) {
+      data.faqs = seoResult.data.faqs;
+    }
+  }
+
   const fieldSources: Record<string, string> = {};
   if (omdbData) {
     ['title', 'imdb_rating', 'imdb_votes', 'metascore', 'rotten_tomatoes_rating', 'certification', 'duration', 'description', 'country'].forEach((field) => {
@@ -320,6 +356,9 @@ export async function enrichMovieByDocumentId(documentId: string) {
       if (data[field] !== undefined && !fieldSources[field]) fieldSources[field] = 'tmdb';
     });
   }
+  if (data.metadescription !== undefined) fieldSources.metadescription = 'gemini_ai';
+  if (data.faqs !== undefined) fieldSources.faqs = 'gemini_ai';
+
   const sourceResults = {
     ...(movie.enrichment_sources || {}),
     imdb_id: imdbId,
@@ -328,6 +367,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     wikidata: { status: wikidata.status, fetched_at: new Date().toISOString(), message: wikidata.message || null },
     wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString(), message: wikidataAwards.message || null },
     tmdb: { status: tmdb.status, fetched_at: new Date().toISOString(), message: tmdb.message || null },
+    seo_generation: { status: seoResult.status, fetched_at: new Date().toISOString(), message: seoResult.message || null },
   };
   const successfulSources = [omdb.status, wikidata.status, wikidataAwards.status, tmdb.status].filter((status) => status === 'success').length;
   const status = successfulSources >= 2 ? 'completed' : successfulSources === 1 ? 'partial' : 'failed';
