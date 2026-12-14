@@ -326,10 +326,53 @@ export async function enrichMovieByDocumentId(documentId: string) {
     const id = await resolveSingleRelation('api::release-year.release-year', 'title', year);
     if (id) { data.release_year = { connect: [id] }; sources.release_year = 'tmdb'; }
   }
-  const certification = certificationFor(details, 'US') || clean(omdbData.Rated);
+  const certification = certificationFor(details, 'IN') || certificationFor(details, 'US') || clean(omdbData.Rated);
   if (!movie.age_rating && certification) {
     const id = await resolveSingleRelation('api::age-rating.age-rating', 'title', certification);
     if (id) { data.age_rating = { connect: [id] }; sources.age_rating = 'tmdb_release_dates/omdb'; }
+  }
+
+  // OTT availability from TMDB watch-provider feed. Provider names are matched to the
+  // existing Strapi component enum; unsupported names are skipped instead of forcing invalid values.
+  const watchRegion = providers?.results?.IN || providers?.results?.US;
+  if ((!movie.where_to_watch || movie.where_to_watch.length === 0) && watchRegion) {
+    const allowedPlatforms = new Set([
+      'Theaters', 'Netflix', 'Amazon Prime', 'JioHotstar', 'Zee5', 'SonyLiv', 'YouTube',
+      'Amazon Prime Video', 'Disney+', 'Max', 'Hulu', 'Apple TV+', 'Paramount+', 'Peacock',
+      'MX Player', 'Crunchyroll', 'BBC iPlayer', 'Tubi', 'Pluto TV', 'Discovery+', 'Viki',
+      'Rakuten TV', 'The Roku Channel', 'Freevee', 'ITVX', 'MUBI', 'Aha', 'Hoichoi',
+      'Sun NXT', 'Lionsgate Play', 'ALTBalaji', 'Eros Now', 'ShemarooMe', 'ManoramaMAX',
+      'Chaupal', 'Stage', 'Ullu'
+    ]);
+    const platformAliases: Record<string, string> = {
+      'amazon prime video': 'Amazon Prime Video',
+      'amazon video': 'Amazon Prime Video',
+      'prime video': 'Amazon Prime Video',
+      'jiohotstar': 'JioHotstar',
+      'hotstar': 'JioHotstar',
+      'zee5': 'Zee5',
+      'sonyliv': 'SonyLiv',
+      'mx player': 'MX Player',
+      'aha': 'Aha',
+      'hoichoi': 'Hoichoi',
+      'sun nxt': 'Sun NXT',
+      'lionsgate play': 'Lionsgate Play',
+    };
+    const rows: AnyRecord[] = [];
+    const groups = [
+      ...(watchRegion.flatrate || []).map((p: any) => ({ p, status: 'subscription' })),
+      ...(watchRegion.free || []).map((p: any) => ({ p, status: 'free' })),
+      ...(watchRegion.rent || []).map((p: any) => ({ p, status: 'rent' })),
+      ...(watchRegion.buy || []).map((p: any) => ({ p, status: 'rent' })),
+    ];
+    for (const { p, status } of groups) {
+      const rawName = clean(p.provider_name) || '';
+      const platform = platformAliases[rawName.toLowerCase()] || rawName;
+      if (allowedPlatforms.has(platform) && !rows.some((x) => x.platform === platform)) {
+        rows.push({ platform, watch_status: status, ...(clean(watchRegion.link) ? { url: watchRegion.link } : {}) });
+      }
+    }
+    if (rows.length) { data.where_to_watch = rows; sources.where_to_watch = 'tmdb_watch_providers'; }
   }
 
   // Box office values are only filled when reported by a source; no fabricated verdict.
