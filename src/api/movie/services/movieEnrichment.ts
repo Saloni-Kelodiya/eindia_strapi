@@ -232,6 +232,9 @@ export async function enrichMovieByDocumentId(documentId: string) {
   }
 
   const details = tmdb.data;
+  const localizedDetails = movie.language === 'hi'
+    ? await tmdbGet(`/movie/${tmdb.id}`, { language: 'hi-IN' }).catch(() => null)
+    : null;
   const imdbId = clean(movie.imdb_id) || clean(details.external_ids?.imdb_id);
   const [omdb, wikidataAwards, reviews, providers] = await Promise.all([
     fetchOmdb(imdbId),
@@ -252,7 +255,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
   fill('imdb_id', imdbId, 'tmdb_external_ids');
   fill('title', clean(details.title) || clean(details.original_title), 'tmdb');
   fill('slug', slug(clean(details.title) || clean(details.original_title) || movie.title), 'tmdb');
-  fill('description', clean(details.overview) || clean(omdbData.Plot), 'tmdb/omdb');
+  fill('description', clean(localizedDetails?.overview) || clean(details.overview) || clean(omdbData.Plot), localizedDetails?.overview ? 'tmdb_hi' : 'tmdb/omdb');
   fill('releaseDate', dateOnly(details.release_date) || dateOnly(omdbData.Released), 'tmdb/omdb');
   fill('duration', details.runtime ? `${details.runtime} min` : clean(omdbData.Runtime), 'tmdb/omdb');
   fill('country', (details.production_countries || []).map((x: any) => x.name).filter(Boolean).join(', ') || clean(omdbData.Country), 'tmdb/omdb');
