@@ -250,7 +250,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
   // and the movie has no awards already saved in Strapi.
   const wikipediaAwards = (!wikidataAwards.data?.length && !(movie.award || []).length)
     ? await fetchWikipediaAwardsFallback({ title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) })
-    : { status: 'skipped', data: [], message: 'Skipped because another source or existing movie data already contains awards.' };
+    : { status: 'skipped', data: [], pageTitle: undefined, sourceUrl: undefined, message: 'Skipped because another source or existing movie data already contains awards.' };
   const omdbData = omdb.data || {};
   const data: AnyRecord = {};
   const sources: Record<string, string> = {};
