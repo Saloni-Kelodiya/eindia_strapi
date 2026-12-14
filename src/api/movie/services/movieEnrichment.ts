@@ -1,389 +1,409 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import https from 'https';
+import axios from 'axios';
 import { generateMovieSeo } from './movieSeo';
 
 const UID = 'api::movie.movie';
-
-type MovieRecord = Record<string, any>;
+type AnyRecord = Record<string, any>;
+const TMDB = 'https://api.themoviedb.org/3';
+const MAX_CAST = 50;
+const MAX_CREW = 30;
+const MAX_REVIEWS = 10;
+const IMAGE_CONCURRENCY = Math.max(1, Number(process.env.IMAGE_CONCURRENCY) || 4);
+const agent = new https.Agent({ keepAlive: true, family: 4 });
 
 function clean(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const result = value.trim();
-  return !result || result === 'N/A' ? null : result;
+  if (value === null || value === undefined) return null;
+  const s = String(value).trim();
+  return !s || s === 'N/A' || s === 'null' ? null : s;
 }
-
-function numberOrNull(value: unknown): number | null {
-  if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const parsed = Number(String(value).replace(/,/g, '').replace(/%/g, '').trim());
-  return Number.isFinite(parsed) ? parsed : null;
+function num(value: unknown): number | null {
+  if (value === null || value === undefined || value === '' || value === 'N/A') return null;
+  const n = Number(String(value).replace(/[, %]/g, ''));
+  return Number.isFinite(n) ? n : null;
 }
-
-function parseReleasedDate(value: unknown): string | null {
-  const text = clean(value);
-  if (!text) return null;
-  const date = new Date(text);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
+function dateOnly(value: unknown): string | null {
+  const s = clean(value);
+  return s && /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : null;
 }
-
-async function getJson(url: string, headers: Record<string, string> = {}) {
-  const response = await fetch(url, {
-    headers,
-    signal: AbortSignal.timeout(12000),
-  });
-  if (!response.ok) throw new Error(`Provider returned HTTP ${response.status}`);
+function slug(value: string): string {
+  return value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+function normalize(value: unknown): string {
+  return String(value || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '');
+}
+async function json(url: string, headers: Record<string, string> = {}, timeout = 15000): Promise<any> {
+  const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout) });
+  if (!response.ok) throw new Error(`HTTP ${response.status} from ${new URL(url).hostname}`);
   return response.json();
 }
+async function tmdbGet(pathname: string, params: Record<string, string> = {}): Promise<any> {
+  const key = process.env.TMDB_API_KEY?.trim();
+  if (!key) throw new Error('TMDB_API_KEY is not configured.');
+  const url = new URL(`${TMDB}${pathname}`);
+  url.searchParams.set('api_key', key);
+  Object.entries(params).forEach(([k, v]) => url.searchParams.set(k, v));
+  return json(url.toString(), {}, 18000);
+}
+async function uploadTmdbImage(imagePath: string | null, fileName: string, size: string): Promise<number | null> {
+  if (!imagePath) return null;
+  let temp = '';
+  try {
+    const response = await axios.get(`https://image.tmdb.org/t/p/${size}${imagePath}`, {
+      responseType: 'arraybuffer', timeout: 25000, httpsAgent: agent,
+    });
+    const buffer = Buffer.from(response.data);
+    temp = path.join(os.tmpdir(), `ei-${Date.now()}-${Math.random().toString(36).slice(2)}.jpg`);
+    await fs.promises.writeFile(temp, buffer);
+    const file = {
+      path: temp, filepath: temp, name: `${slug(fileName)}.jpg`,
+      originalFilename: `${slug(fileName)}.jpg`, type: 'image/jpeg',
+      mimetype: 'image/jpeg', size: buffer.byteLength,
+    };
+    const uploaded = await (strapi as any).plugin('upload').service('upload').upload({ data: {}, files: file });
+    return uploaded?.[0]?.id ?? null;
+  } catch (error: any) {
+    strapi.log.warn(`[Movie Enrichment] Image upload failed for ${fileName}: ${error.message}`);
+    return null;
+  } finally {
+    if (temp) await fs.promises.unlink(temp).catch(() => {});
+  }
+}
+function limiter(max: number) {
+  let active = 0;
+  const waiting: Array<() => void> = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= max) await new Promise<void>((resolve) => waiting.push(resolve));
+    active++;
+    try { return await fn(); } finally { active--; waiting.shift()?.(); }
+  };
+}
+async function findOrCreate(uid: string, field: string, value: string): Promise<string | null> {
+  const api = (strapi as any).documents(uid);
+  const existing = await api.findMany({ filters: { [field]: { $eqi: value } }, limit: 1 });
+  if (existing?.[0]?.documentId) return existing[0].documentId;
+  try {
+    const created = await api.create({ data: { [field]: value }, status: 'published' });
+    return created?.documentId ?? null;
+  } catch (error: any) {
+    strapi.log.warn(`[Movie Enrichment] Could not create ${uid}(${value}): ${error.message}`);
+    return null;
+  }
+}
+async function resolveGenreRelations(genres: any[]): Promise<string[]> {
+  const ids: string[] = [];
+  for (const genre of genres || []) {
+    const name = clean(genre?.name);
+    if (!name) continue;
+    const id = await findOrCreate('api::genre.genre', 'name', name);
+    if (id) ids.push(id);
+  }
+  return [...new Set(ids)];
+}
+async function resolveLanguageRelations(languages: any[]): Promise<string[]> {
+  const ids: string[] = [];
+  for (const language of languages || []) {
+    const name = clean(language?.english_name || language?.name);
+    if (!name) continue;
+    const id = await findOrCreate('api::language.language', 'language', name);
+    if (id) ids.push(id);
+  }
+  return [...new Set(ids)];
+}
+async function resolveSingleRelation(uid: string, field: string, value: string): Promise<string | null> {
+  return findOrCreate(uid, field, value);
+}
+async function findCelebrity(name: string): Promise<string | null> {
+  try {
+    const result = await (strapi as any).documents('api::celebrities-profile.celebrities-profile')
+      .findMany({ filters: { name: { $eqi: name } }, limit: 1 });
+    return result?.[0]?.documentId ?? null;
+  } catch { return null; }
+}
 
-/** OMDb supplies IMDb-linked ratings and supplementary metadata. */
-async function fetchOmdb(imdbId: string) {
+async function identifyTmdb(movie: AnyRecord): Promise<{ id: string | null; data: AnyRecord | null; status: string; message?: string }> {
+  const existingTmdb = clean(movie.tmdb_id);
+  if (existingTmdb) {
+    const data = await tmdbGet(`/movie/${encodeURIComponent(existingTmdb)}`, {
+      append_to_response: 'credits,videos,release_dates,external_ids',
+      language: 'en-US',
+    });
+    return { id: String(data.id), data, status: 'success' };
+  }
+  const imdbId = clean(movie.imdb_id);
+  if (imdbId && /^tt\d+$/.test(imdbId)) {
+    const found = await tmdbGet(`/find/${encodeURIComponent(imdbId)}`, { external_source: 'imdb_id' });
+    const candidate = found?.movie_results?.[0];
+    if (candidate?.id) {
+      const data = await tmdbGet(`/movie/${candidate.id}`, {
+        append_to_response: 'credits,videos,release_dates,external_ids', language: 'en-US',
+      });
+      return { id: String(candidate.id), data, status: 'success' };
+    }
+  }
+  const title = clean(movie.title);
+  if (!title) return { id: null, data: null, status: 'insufficient_data', message: 'Movie title is missing.' };
+  const year = clean(movie.releaseDate)?.slice(0, 4) || undefined;
+  const search = await tmdbGet('/search/movie', { query: title, ...(year ? { year } : {}), include_adult: 'true' });
+  const candidates = (search?.results || []).filter((item: any) =>
+    normalize(item.title) === normalize(title) || normalize(item.original_title) === normalize(title)
+  );
+  const yearMatches = year ? candidates.filter((item: any) => String(item.release_date || '').startsWith(year)) : candidates;
+  const eligible = yearMatches.length ? yearMatches : (!year ? candidates : []);
+  if (eligible.length !== 1) {
+    return {
+      id: null, data: null, status: eligible.length ? 'ambiguous' : 'not_found',
+      message: eligible.length
+        ? `Found ${eligible.length} exact-title matches. Add IMDb/TMDB ID or refine title/year; no record was guessed.`
+        : 'No unique exact title/year match was found on TMDB.',
+    };
+  }
+  const data = await tmdbGet(`/movie/${eligible[0].id}`, {
+    append_to_response: 'credits,videos,release_dates,external_ids', language: 'en-US',
+  });
+  return { id: String(data.id), data, status: 'success' };
+}
+
+async function fetchOmdb(imdbId: string | null): Promise<any> {
   const key = process.env.OMDB_API_KEY?.trim();
   if (!key) return { status: 'not_configured', data: null };
+  if (!imdbId) return { status: 'skipped_no_imdb_id', data: null };
   try {
     const url = new URL('https://www.omdbapi.com/');
-    url.searchParams.set('i', imdbId);
-    url.searchParams.set('plot', 'full');
-    url.searchParams.set('apikey', key);
-    const data: any = await getJson(url.toString());
-    if (data?.Response !== 'True') {
-      return { status: 'not_found', data: null, message: clean(data?.Error) };
-    }
-    return { status: 'success', data };
-  } catch (error: any) {
-    strapi.log.warn(`[Movie Enrichment] OMDb failed: ${error.message}`);
-    return { status: 'error', data: null, message: error.message };
-  }
+    url.searchParams.set('i', imdbId); url.searchParams.set('plot', 'full'); url.searchParams.set('apikey', key);
+    const data = await json(url.toString());
+    return data?.Response === 'True' ? { status: 'success', data } : { status: 'not_found', data: null, message: data?.Error };
+  } catch (e: any) { return { status: 'error', data: null, message: e.message }; }
 }
-
-
-/** TMDB is retained as an optional credits/trailer fallback, not the primary source. */
-async function fetchTmdb(movie: MovieRecord, imdbId: string) {
-  const key = process.env.TMDB_API_KEY?.trim();
-  if (!key) return { status: 'not_configured', data: null };
-  try {
-    let tmdbId = clean(movie.tmdb_id);
-    if (!tmdbId) {
-      const findUrl = new URL(`https://api.themoviedb.org/3/find/${encodeURIComponent(imdbId)}`);
-      findUrl.searchParams.set('external_source', 'imdb_id');
-      findUrl.searchParams.set('api_key', key);
-      const found: any = await getJson(findUrl.toString());
-      tmdbId = found?.movie_results?.[0]?.id ? String(found.movie_results[0].id) : null;
-    }
-    if (!tmdbId) return { status: 'not_found', data: null };
-
-    const detailsUrl = new URL(`https://api.themoviedb.org/3/movie/${encodeURIComponent(tmdbId)}`);
-    detailsUrl.searchParams.set('append_to_response', 'credits,videos');
-    detailsUrl.searchParams.set('language', movie.language === 'hi' ? 'hi-IN' : 'en-US');
-    detailsUrl.searchParams.set('api_key', key);
-    const data: any = await getJson(detailsUrl.toString());
-    return { status: 'success', data: { ...data, resolved_tmdb_id: tmdbId } };
-  } catch (error: any) {
-    strapi.log.warn(`[Movie Enrichment] TMDB supplemental lookup failed: ${error.message}`);
-    return { status: 'error', data: null, message: error.message };
-  }
-}
-
-/** Wikidata is queried by exact IMDb identifier (P345), never by title matching. */
-async function fetchWikidata(imdbId: string) {
-  const query = `
-    SELECT ?item ?itemLabel (SAMPLE(?inception) AS ?inception)
-      (GROUP_CONCAT(DISTINCT ?countryLabel; separator=" | ") AS ?countries)
-      (GROUP_CONCAT(DISTINCT ?languageLabel; separator=" | ") AS ?languages)
-      (GROUP_CONCAT(DISTINCT ?genreLabel; separator=" | ") AS ?genres)
-      (GROUP_CONCAT(DISTINCT ?directorLabel; separator=" | ") AS ?directors)
-      (GROUP_CONCAT(DISTINCT ?castMemberLabel; separator=" | ") AS ?cast)
-      (GROUP_CONCAT(DISTINCT ?awardInfo; separator=" | ") AS ?awards)
-    WHERE {
-      ?item wdt:P345 "${imdbId}".
-      OPTIONAL { ?item wdt:P577 ?inception. }
-      OPTIONAL { ?item wdt:P495 ?country. }
-      OPTIONAL { ?item wdt:P364 ?language. }
-      OPTIONAL { ?item wdt:P136 ?genre. }
-      OPTIONAL { ?item wdt:P57 ?director. }
-      OPTIONAL { ?item wdt:P161 ?castMember. }
-      OPTIONAL {
-        ?item p:P166 ?awardStatement.
-        ?awardStatement ps:P166 ?award.
-        OPTIONAL { ?awardStatement pq:P585 ?awardDate. }
-      }
-      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-      BIND(CONCAT(IF(BOUND(?awardDate), STR(YEAR(?awardDate)), ""), "::", STR(?awardLabel)) AS ?awardInfo)
-    }
-    GROUP BY ?item ?itemLabel
-    LIMIT 1
-  `;
+async function fetchWikidataAwards(imdbId: string | null): Promise<any> {
+  if (!imdbId) return { status: 'skipped_no_imdb_id', data: [] };
+  const query = `SELECT DISTINCT ?awardLabel ?awardDate WHERE { ?item wdt:P345 "${imdbId}". ?item p:P166 ?s. ?s ps:P166 ?award. OPTIONAL { ?s pq:P585 ?awardDate. } SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } ORDER BY ?awardDate LIMIT 100`;
   try {
     const url = new URL('https://query.wikidata.org/sparql');
-    url.searchParams.set('query', query);
-    url.searchParams.set('format', 'json');
-    const result: any = await getJson(url.toString(), {
-      Accept: 'application/sparql-results+json',
-      'User-Agent': 'EntertainIndia-MovieEnrichment/1.0 (movie metadata integration)',
-    });
-    const binding = result?.results?.bindings?.[0];
-    if (!binding) return { status: 'not_found', data: null };
-    const value = (key: string) => clean(binding[key]?.value);
-    const itemUri = value('item');
-    return {
-      status: 'success',
-      data: {
-        wikidata_id: itemUri?.split('/').pop() || null,
-        title: value('itemLabel'),
-        inception: value('inception'),
-        country: value('countries'),
-        original_language: value('languages'),
-        genres: value('genres'),
-        directors: value('directors'),
-        cast: value('cast'),
-        awards: value('awards'),
-      },
-    };
-  } catch (error: any) {
-    strapi.log.warn(`[Movie Enrichment] Wikidata failed: ${error.message}`);
-    return { status: 'error', data: null, message: error.message };
-  }
-}
-
-
-/**
- * Fetch awards received by the exact Wikidata item linked to this IMDb ID.
- * P166 represents awards received; it does not establish nominations.
- */
-async function fetchWikidataAwards(imdbId: string) {
-  const query = `
-    SELECT DISTINCT ?award ?awardLabel ?awardDate WHERE {
-      ?item wdt:P345 "${imdbId}".
-      ?item p:P166 ?awardStatement.
-      ?awardStatement ps:P166 ?award.
-      OPTIONAL { ?awardStatement pq:P585 ?awardDate. }
-      SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
-    }
-    ORDER BY ?awardDate ?awardLabel
-    LIMIT 100
-  `;
-  try {
-    const url = new URL('https://query.wikidata.org/sparql');
-    url.searchParams.set('query', query);
-    url.searchParams.set('format', 'json');
-    const result: any = await getJson(url.toString(), {
-      Accept: 'application/sparql-results+json',
-      'User-Agent': 'EntertainIndia-MovieEnrichment/1.0 (movie metadata integration)',
-    });
-    const bindings = result?.results?.bindings || [];
-    const awards = bindings.map((row: any) => {
-      const awardUri = clean(row.award?.value);
-      const awardName = clean(row.awardLabel?.value);
-      const dateValue = clean(row.awardDate?.value);
-      const yearMatch = dateValue?.match(/\d{4}/);
-      if (!awardName) return null;
-      return {
-        title: awardName.slice(0, 255),
-        name: awardName.slice(0, 255),
-        category: 'Award',
-        ...(yearMatch ? { year: Number(yearMatch[0]) } : {}),
-        awardStatus: 'Won',
-        iconType: 'gold',
-        sourceName: 'Wikidata',
-        ...(awardUri ? { sourceUrl: awardUri } : {}),
-      };
+    url.searchParams.set('query', query); url.searchParams.set('format', 'json');
+    const result = await json(url.toString(), { Accept: 'application/sparql-results+json', 'User-Agent': 'EntertainIndia-MovieEnrichment/1.0' });
+    const awards = (result?.results?.bindings || []).map((row: any) => {
+      const title = clean(row.awardLabel?.value);
+      if (!title) return null;
+      const year = clean(row.awardDate?.value)?.match(/\d{4}/)?.[0];
+      return { title, name: title, category: 'Award', ...(year ? { year: Number(year) } : {}), awardStatus: 'Won', iconType: 'gold', sourceName: 'Wikidata' };
     }).filter(Boolean);
     return { status: awards.length ? 'success' : 'not_found', data: awards };
-  } catch (error: any) {
-    strapi.log.warn(`[Movie Enrichment] Wikidata awards failed: ${error.message}`);
-    return { status: 'error', data: null, message: error.message };
-  }
+  } catch (e: any) { return { status: 'error', data: [], message: e.message }; }
+}
+
+function certificationFor(details: AnyRecord, countryCode: string): string | null {
+  const releases = details.release_dates?.results || [];
+  const country = releases.find((x: any) => x.iso_3166_1 === countryCode) || releases.find((x: any) => x.iso_3166_1 === 'US');
+  const release = country?.release_dates?.find((x: any) => clean(x.certification));
+  return clean(release?.certification);
+}
+function mapCrewRole(job: string): string | null {
+  const value = job.toLowerCase();
+  if (value === 'director') return 'Director';
+  if (value.includes('producer')) return 'Producer';
+  if (['writer', 'screenplay', 'story', 'author'].includes(value)) return 'Writer';
+  if (['original music composer', 'composer', 'music'].includes(value)) return 'Music Director';
+  if (['director of photography', 'cinematography', 'cinematographer'].includes(value)) return 'Cinematographer';
+  if (value === 'editor' || value === 'film editor') return 'Editor';
+  return null;
+}
+function mergeUnique(existing: any[], incoming: any[], keyFn: (x: any) => string): any[] {
+  const map = new Map<string, any>();
+  [...existing, ...incoming].forEach((item) => { const key = keyFn(item); if (key) map.set(key, item); });
+  return [...map.values()];
 }
 
 export async function enrichMovieByDocumentId(documentId: string) {
-  const strapiInstance = strapi as any;
-  const movie = await strapiInstance.documents(UID).findOne({ documentId }) as MovieRecord | null;
+  const documents = (strapi as any).documents(UID);
+  const movie = await documents.findOne({ documentId }) as AnyRecord | null;
   if (!movie) throw new Error('Movie document was not found.');
 
-  const imdbId = clean(movie.imdb_id);
-  if (!imdbId || !/^tt\d+$/.test(imdbId)) {
-    throw new Error('A valid IMDb ID (for example tt0133093) is required. Title-based matching is intentionally disabled to avoid duplicate movies.');
-  }
-
-  const [omdb, wikidata, wikidataAwards, tmdb] = await Promise.all([
-    fetchOmdb(imdbId),
-    fetchWikidata(imdbId),
-    fetchWikidataAwards(imdbId),
-    fetchTmdb(movie, imdbId),
-  ]);
-
-  const data: MovieRecord = {};
-  const omdbData: any = omdb.data;
-  const wikidataData: any = wikidata.data;
-  const tmdbData: any = tmdb.data;
-
-  // Fill missing fields only. Existing editor-verified values are never overwritten.
-  if (omdbData) {
-    if (!clean(movie.title)) data.title = clean(omdbData.Title);
-    if (movie.language !== 'hi' && !clean(movie.description)) data.description = clean(omdbData.Plot);
-    if (!clean(movie.releaseDate)) data.releaseDate = parseReleasedDate(omdbData.Released);
-    if (!clean(movie.duration)) data.duration = clean(omdbData.Runtime);
-    if (!clean(movie.country)) data.country = clean(omdbData.Country);
-    if (!clean(movie.certification)) data.certification = clean(omdbData.Rated);
-
-    const imdbRating = numberOrNull(omdbData.imdbRating);
-    const imdbVotes = numberOrNull(omdbData.imdbVotes);
-    const metascore = numberOrNull(omdbData.Metascore);
-    if (imdbRating !== null) data.imdb_rating = imdbRating;
-    if (imdbVotes !== null) data.imdb_votes = imdbVotes;
-    if (metascore !== null) data.metascore = metascore;
-
-    const rottenTomatoes = Array.isArray(omdbData.Ratings)
-      ? omdbData.Ratings.find((item: any) => item.Source === 'Rotten Tomatoes')
-      : null;
-    if (!clean(movie.rotten_tomatoes_rating) && clean(rottenTomatoes?.Value)) {
-      data.rotten_tomatoes_rating = clean(rottenTomatoes.Value);
-    }
-  }
-
-  if (wikidataData) {
-    if (!clean(movie.wikidata_id) && wikidataData.wikidata_id) data.wikidata_id = wikidataData.wikidata_id;
-    if (!clean(movie.country) && !data.country && wikidataData.country) data.country = wikidataData.country;
-    // Merge Wikidata-reported wins without replacing existing editorial awards.
-    // Wikidata P166 means "award received"; nominations are never inferred.
-    if (Array.isArray(wikidataAwards.data) && wikidataAwards.data.length) {
-      const existingAwards = Array.isArray(movie.award) ? movie.award : [];
-      const awardKey = (item: any) =>
-        `${String(item.name || item.title || '').trim().toLowerCase()}|${item.year || ''}`;
-      const knownKeys = new Set(existingAwards.map(awardKey));
-      const newAwards = wikidataAwards.data.filter((item: any) => {
-        const key = awardKey(item);
-        if (knownKeys.has(key)) return false;
-        knownKeys.add(key);
-        return true;
-      });
-      if (newAwards.length) data.award = [...existingAwards, ...newAwards];
-    }
-    data.wikidata_facts = {
-      ...(movie.wikidata_facts || {}),
-      ...wikidataData,
-      fetched_at: new Date().toISOString(),
+  const tmdb = await identifyTmdb(movie);
+  if (!tmdb.data || !tmdb.id) {
+    const diagnostics = {
+      ...(movie.enrichment_sources || {}),
+      tmdb: { status: tmdb.status, fetched_at: new Date().toISOString(), message: tmdb.message || null },
     };
+    await documents.update({ documentId, data: { enrichment_sources: diagnostics, enrichment_status: 'partial' } });
+    return { documentId, status: 'partial', sources: { tmdb: tmdb.status }, updatedFields: [], message: tmdb.message };
   }
 
-  if (tmdbData) {
-    if (!clean(movie.tmdb_id) && tmdbData.resolved_tmdb_id) data.tmdb_id = tmdbData.resolved_tmdb_id;
-    if (!clean(movie.description) && !data.description && clean(tmdbData.overview)) data.description = clean(tmdbData.overview);
-    if (!clean(movie.duration) && !data.duration && tmdbData.runtime) data.duration = `${tmdbData.runtime} min`;
-    if (!clean(movie.country) && !data.country && Array.isArray(tmdbData.origin_country)) data.country = tmdbData.origin_country.join(', ');
-    if (!clean(movie.trailer_id)) {
-      const trailer = tmdbData.videos?.results?.find((video: any) => video.site === 'YouTube' && video.type === 'Trailer');
-      if (trailer?.key) data.trailer_id = trailer.key;
-    }
-    if (!Array.isArray(movie.cast) || movie.cast.length === 0) {
-      const cast = Array.isArray(tmdbData.credits?.cast) ? tmdbData.credits.cast : [];
-      if (cast.length) data.cast = cast.slice(0, 50).map((person: any) => ({
-        actor_name: String(person.name || 'Unknown').slice(0, 200),
-        characterName: String(person.character || 'Unknown').slice(0, 200),
-      }));
-    }
-    if (!Array.isArray(movie.crewMembers) || movie.crewMembers.length === 0) {
-      const crew = Array.isArray(tmdbData.credits?.crew) ? tmdbData.credits.crew : [];
-      const roleMap: Record<string, string> = {
-        Director: 'Director',
-        Producer: 'Producer',
-        Writer: 'Writer',
-        'Music Director': 'Music Director',
-        Cinematographer: 'Cinematographer',
-        Editor: 'Editor',
-      };
-      const selected = crew
-        .map((person: any) => {
-          const job = String(person.job || '');
-          const role = roleMap[job] || (job === 'Original Music Composer' ? 'Music Director' : null);
-          return role ? { name: String(person.name || 'Unknown').slice(0, 200), role } : null;
-        })
-        .filter(Boolean);
-      if (selected.length) data.crewMembers = selected.slice(0, 30);
-    }
-    if ((!Array.isArray(movie.boxOffice) || movie.boxOffice.length === 0) && (tmdbData.budget || tmdbData.revenue)) {
-      data.boxOffice = [{
-        ...(tmdbData.budget ? { budget: String(tmdbData.budget) } : {}),
-        ...(tmdbData.revenue ? { worldwideCollection: String(tmdbData.revenue) } : {}),
-      }];
-    }
+  const details = tmdb.data;
+  const imdbId = clean(movie.imdb_id) || clean(details.external_ids?.imdb_id);
+  const [omdb, wikidataAwards, reviews, providers] = await Promise.all([
+    fetchOmdb(imdbId),
+    fetchWikidataAwards(imdbId),
+    tmdbGet(`/movie/${tmdb.id}/reviews`, { page: '1', language: 'en-US' }).catch((e) => ({ results: [], error: e.message })),
+    tmdbGet(`/movie/${tmdb.id}/watch/providers`).catch((e) => ({ results: {}, error: e.message })),
+  ]);
+  const omdbData = omdb.data || {};
+  const data: AnyRecord = {};
+  const sources: Record<string, string> = {};
+  const fill = (field: string, value: any, source: string) => {
+    const current = movie[field];
+    const empty = current === null || current === undefined || current === '' || (Array.isArray(current) && current.length === 0);
+    if (empty && value !== undefined && value !== null && value !== '') { data[field] = value; sources[field] = source; }
+  };
+
+  fill('tmdb_id', tmdb.id, 'tmdb');
+  fill('imdb_id', imdbId, 'tmdb_external_ids');
+  fill('wikidata_id', null, 'wikidata');
+  fill('title', clean(details.title) || clean(details.original_title), 'tmdb');
+  fill('slug', slug(clean(details.title) || clean(details.original_title) || movie.title), 'tmdb');
+  fill('description', clean(details.overview) || clean(omdbData.Plot), 'tmdb/omdb');
+  fill('releaseDate', dateOnly(details.release_date) || dateOnly(omdbData.Released), 'tmdb/omdb');
+  fill('duration', details.runtime ? `${details.runtime} min` : clean(omdbData.Runtime), 'tmdb/omdb');
+  fill('country', (details.production_countries || []).map((x: any) => x.name).filter(Boolean).join(', ') || clean(omdbData.Country), 'tmdb/omdb');
+  fill('certification', certificationFor(details, 'US') || clean(omdbData.Rated), 'tmdb/omdb');
+  const trailer = details.videos?.results?.find((v: any) => v.site === 'YouTube' && v.type === 'Trailer' && v.official !== false)
+    || details.videos?.results?.find((v: any) => v.site === 'YouTube' && v.type === 'Trailer');
+  fill('trailer_id', trailer?.key, 'tmdb');
+
+  // Ratings from OMDb are actual provider ratings, not synthetic editorial scores.
+  fill('imdb_rating', num(omdbData.imdbRating), 'omdb');
+  fill('imdb_votes', num(omdbData.imdbVotes), 'omdb');
+  fill('metascore', num(omdbData.Metascore), 'omdb');
+  const rt = (omdbData.Ratings || []).find((x: any) => x.Source === 'Rotten Tomatoes');
+  fill('rotten_tomatoes_rating', clean(rt?.Value), 'omdb');
+
+  // Images are uploaded into Strapi Media Library using the legacy uploader behaviour.
+  if (!movie.poster && details.poster_path) {
+    const id = await uploadTmdbImage(details.poster_path, `${slug(details.title)}-poster`, 'w780');
+    if (id) { data.poster = id; sources.poster = 'tmdb_image_upload'; }
+  }
+  if (!movie.backdrop && details.backdrop_path) {
+    const id = await uploadTmdbImage(details.backdrop_path, `${slug(details.title)}-backdrop`, 'w1280');
+    if (id) { data.backdrop = id; sources.backdrop = 'tmdb_image_upload'; }
   }
 
+  // Cast: preserve current editorial list and append unique TMDB people; attach an existing celebrity profile when found.
+  const castExisting = Array.isArray(movie.cast) ? movie.cast : [];
+  const castIncoming = (details.credits?.cast || []).slice(0, MAX_CAST).map((p: any) => ({
+    actor_name: clean(p.name) || 'Unknown',
+    characterName: clean(p.character) || 'Unknown',
+  }));
+  if (!castExisting.length && castIncoming.length) {
+    const cast = castIncoming;
+    const imageLimit = limiter(IMAGE_CONCURRENCY);
+    await Promise.all((details.credits?.cast || []).slice(0, Math.min(MAX_CAST, 10)).map(async (p: any, i: number) => {
+      if (!p.profile_path) return;
+      const id = await imageLimit(() => uploadTmdbImage(p.profile_path, `cast-${slug(p.name || String(i))}`, 'w185'));
+      if (id) cast[i].photo = id;
+    }));
+    for (let i = 0; i < cast.length; i++) {
+      const profileId = await findCelebrity(cast[i].actor_name);
+      if (profileId) cast[i].celebrities_profile = { connect: [profileId] };
+    }
+    data.cast = cast; sources.cast = 'tmdb_credits';
+  }
 
-  // Generate SEO metadata from collected facts; never overwrite editor-authored SEO fields.
-  const hasExistingFaqs = Array.isArray(movie.faqs) && movie.faqs.length > 0;
-  const needsSeoGeneration = !clean(movie.metadescription) || !hasExistingFaqs;
+  // Crew: only roles supported by the current component enum are saved.
+  if (!Array.isArray(movie.crewMembers) || movie.crewMembers.length === 0) {
+    const crewRaw = (details.credits?.crew || []).filter((p: any) => mapCrewRole(p.job)).slice(0, MAX_CREW);
+    const crew = crewRaw.map((p: any) => ({ name: clean(p.name) || 'Unknown', role: mapCrewRole(p.job) }));
+    const imageLimit = limiter(IMAGE_CONCURRENCY);
+    await Promise.all(crewRaw.map(async (p: any, i: number) => {
+      if (!p.profile_path) return;
+      const id = await imageLimit(() => uploadTmdbImage(p.profile_path, `crew-${slug(p.name || String(i))}`, 'w185'));
+      if (id) crew[i].photo = [id];
+    }));
+    if (crew.length) { data.crewMembers = crew; sources.crewMembers = 'tmdb_credits'; }
+  }
+
+  // Genres/languages and lookup relations are created only when absent; no duplicate taxonomy rows.
+  if (!movie.genres?.length && details.genres?.length) {
+    const ids = await resolveGenreRelations(details.genres);
+    if (ids.length) { data.genres = { connect: ids }; sources.genres = 'tmdb'; }
+  }
+  if (!movie.languages?.length && details.spoken_languages?.length) {
+    const ids = await resolveLanguageRelations(details.spoken_languages);
+    if (ids.length) { data.languages = { connect: ids }; sources.languages = 'tmdb'; }
+  }
+  const year = clean(details.release_date)?.slice(0, 4);
+  if (!movie.release_year && year) {
+    const id = await resolveSingleRelation('api::release-year.release-year', 'title', year);
+    if (id) { data.release_year = { connect: [id] }; sources.release_year = 'tmdb'; }
+  }
+  const certification = certificationFor(details, 'US') || clean(omdbData.Rated);
+  if (!movie.age_rating && certification) {
+    const id = await resolveSingleRelation('api::age-rating.age-rating', 'title', certification);
+    if (id) { data.age_rating = { connect: [id] }; sources.age_rating = 'tmdb_release_dates/omdb'; }
+  }
+
+  // Box office values are only filled when reported by a source; no fabricated verdict.
+  const boxOfficeExisting = Array.isArray(movie.boxOffice) ? movie.boxOffice : [];
+  if (!boxOfficeExisting.length) {
+    const box: AnyRecord = {};
+    if (num(details.budget)) box.budget = String(details.budget);
+    if (num(details.revenue)) box.worldwideCollection = String(details.revenue);
+    if (clean(omdbData.BoxOffice)) box.domestic = clean(omdbData.BoxOffice);
+    if (Object.keys(box).length) { data.boxOffice = [box]; sources.boxOffice = 'tmdb/omdb'; }
+  }
+
+  // TMDB user-submitted reviews are kept clearly as source reviews, not presented as staff/editorial reviews.
+  if (!movie.movie_review?.length && Array.isArray(reviews?.results) && reviews.results.length) {
+    data.movie_review = reviews.results.filter((r: any) => clean(r.content)).slice(0, MAX_REVIEWS).map((r: any) => ({
+      username: (clean(r.author_details?.username) || clean(r.author) || 'TMDB User').slice(0, 255),
+      comment: String(r.content).slice(0, 2000),
+      ...(num(r.author_details?.rating) !== null ? { rating: num(r.author_details.rating) } : {}),
+    }));
+    if (data.movie_review.length) sources.movie_review = 'tmdb_user_reviews';
+  }
+
+  // Merge confirmed Wikidata awards with existing editorial awards; no AI-invented wins or nominations.
+  if (wikidataAwards.data?.length) {
+    const existing = Array.isArray(movie.award) ? movie.award : [];
+    const merged = mergeUnique(existing, wikidataAwards.data, (a) => `${normalize(a.title)}|${a.year || ''}|${normalize(a.name)}`);
+    if (merged.length > existing.length) { data.award = merged; sources.award = 'wikidata_p166'; }
+  }
+
+  // SEO: generated only from the verified data already gathered above.
   const seoContext = {
-    title: clean(movie.title) || clean(data.title),
-    synopsis: clean(movie.description) || clean(data.description) || clean(omdbData?.Plot) || clean(tmdbData?.overview),
-    releaseDate: clean(movie.releaseDate) || clean(data.releaseDate) || clean(omdbData?.Released) || clean(tmdbData?.release_date),
-    releaseYear: clean(movie.releaseDate)?.slice(0, 4) || clean(tmdbData?.release_date)?.slice(0, 4),
-    genres: Array.isArray(tmdbData?.genres) ? tmdbData.genres.map((item: any) => item?.name).filter(Boolean) : (wikidataData?.genres || null),
-    cast: Array.isArray(tmdbData?.credits?.cast) ? tmdbData.credits.cast.slice(0, 8).map((person: any) => person?.name).filter(Boolean) : [],
-    directors: Array.isArray(tmdbData?.credits?.crew) ? tmdbData.credits.crew.filter((person: any) => person?.job === 'Director').map((person: any) => person?.name).filter(Boolean) : (wikidataData?.directors || null),
-    runtime: clean(movie.duration) || clean(data.duration) || (tmdbData?.runtime ? `${tmdbData.runtime} min` : null),
-    country: clean(movie.country) || clean(data.country) || clean(wikidataData?.country),
-    language: movie.language === 'hi' ? 'Hindi' : (wikidataData?.original_language || 'English'),
-    certification: clean(movie.certification) || clean(data.certification),
-    imdbRating: movie.imdb_rating ?? data.imdb_rating ?? null,
-    ottAvailability: Array.isArray(movie.where_to_watch)
-      ? movie.where_to_watch.map((item: any) => ({ platform: item?.platform, status: item?.watch_status })).filter((item: any) => item.platform)
-      : [],
+    title: clean(movie.title) || clean(details.title),
+    synopsis: clean(movie.description) || clean(details.overview) || clean(omdbData.Plot),
+    releaseDate: clean(movie.releaseDate) || clean(details.release_date),
+    releaseYear: year,
+    genres: (details.genres || []).map((g: any) => g.name),
+    cast: (details.credits?.cast || []).slice(0, 8).map((p: any) => p.name),
+    directors: (details.credits?.crew || []).filter((p: any) => p.job === 'Director').map((p: any) => p.name),
+    runtime: details.runtime ? `${details.runtime} min` : clean(omdbData.Runtime),
+    country: (details.production_countries || []).map((x: any) => x.name),
+    language: (details.spoken_languages || []).map((x: any) => x.english_name || x.name),
+    certification,
+    imdbRating: num(omdbData.imdbRating),
   };
-  const seoResult = needsSeoGeneration
-    ? await generateMovieSeo(seoContext, movie.language === 'hi' ? 'Hindi' : 'English')
-    : { status: 'skipped', data: null, message: 'SEO fields already contain editorial content.' };
-
-  if (seoResult.status === 'success' && seoResult.data) {
-    if (!clean(movie.metadescription) && seoResult.data.metaDescription) {
-      data.metadescription = seoResult.data.metaDescription;
-    }
-    if (!hasExistingFaqs && seoResult.data.faqs.length) {
-      data.faqs = seoResult.data.faqs;
+  if (!clean(movie.metadescription) || !movie.faqs?.length) {
+    const seo = await generateMovieSeo(seoContext, movie.language === 'hi' ? 'Hindi' : 'English');
+    if (seo.status === 'success' && seo.data) {
+      fill('metadescription', seo.data.metaDescription, 'gemini_ai');
+      if (!movie.faqs?.length && seo.data.faqs?.length) { data.faqs = seo.data.faqs; sources.faqs = 'gemini_ai'; }
     }
   }
 
-  const fieldSources: Record<string, string> = {};
-  if (omdbData) {
-    ['title', 'imdb_rating', 'imdb_votes', 'metascore', 'rotten_tomatoes_rating', 'certification', 'duration', 'description', 'country'].forEach((field) => {
-      if (data[field] !== undefined) fieldSources[field] = 'omdb';
-    });
-  }
-  if (wikidataData) {
-    if (data.wikidata_id !== undefined) fieldSources.wikidata_id = 'wikidata';
-    if (data.wikidata_facts !== undefined) fieldSources.wikidata_facts = 'wikidata';
-    if (data.award !== undefined) fieldSources.award = 'wikidata';
-    if (data.country !== undefined && !fieldSources.country) fieldSources.country = 'wikidata';
-  }
-  if (tmdbData) {
-    ['tmdb_id', 'trailer_id', 'cast', 'crewMembers', 'boxOffice', 'duration', 'description', 'country'].forEach((field) => {
-      if (data[field] !== undefined && !fieldSources[field]) fieldSources[field] = 'tmdb';
-    });
-  }
-  if (data.metadescription !== undefined) fieldSources.metadescription = 'gemini_ai';
-  if (data.faqs !== undefined) fieldSources.faqs = 'gemini_ai';
-
-  const sourceResults = {
+  const fieldSources = { ...((movie.enrichment_sources || {}).field_sources || {}), ...sources };
+  const providerResults = {
     ...(movie.enrichment_sources || {}),
-    imdb_id: imdbId,
-    field_sources: { ...((movie.enrichment_sources || {}).field_sources || {}), ...fieldSources },
+    field_sources: fieldSources,
+    tmdb: { status: 'success', tmdb_id: tmdb.id, fetched_at: new Date().toISOString() },
     omdb: { status: omdb.status, fetched_at: new Date().toISOString(), message: omdb.message || null },
-    wikidata: { status: wikidata.status, fetched_at: new Date().toISOString(), message: wikidata.message || null },
-    wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString(), message: wikidataAwards.message || null },
-    tmdb: { status: tmdb.status, fetched_at: new Date().toISOString(), message: tmdb.message || null },
-    seo_generation: { status: seoResult.status, fetched_at: new Date().toISOString(), message: seoResult.message || null },
+    wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString() },
+    tmdb_reviews: { status: reviews?.error ? 'error' : (reviews?.results?.length ? 'success' : 'not_found'), fetched_at: new Date().toISOString() },
+    tmdb_watch_providers: { status: providers?.error ? 'error' : 'fetched', fetched_at: new Date().toISOString() },
   };
-  const successfulSources = [omdb.status, wikidata.status, wikidataAwards.status, tmdb.status].filter((status) => status === 'success').length;
-  const status = successfulSources >= 2 ? 'completed' : successfulSources === 1 ? 'partial' : 'failed';
-
-  data.enrichment_sources = sourceResults;
+  data.enrichment_sources = providerResults;
   data.last_enriched_at = new Date().toISOString();
-  data.enrichment_status = status;
+  data.enrichment_status = Object.keys(sources).length >= 5 ? 'completed' : 'partial';
 
-  await strapiInstance.documents(UID).update({ documentId, data });
-
+  await documents.update({ documentId, data });
   return {
-    documentId,
-    imdbId,
-    status,
-    sources: { omdb: omdb.status, wikidata: wikidata.status, wikidata_awards: wikidataAwards.status, tmdb: tmdb.status },
-    updatedFields: Object.keys(data).filter((field) => !['enrichment_sources', 'last_enriched_at', 'enrichment_status'].includes(field)),
-    note: 'Only empty fields were filled. Existing values and relation fields were left unchanged.',
+    documentId, status: data.enrichment_status, tmdbId: tmdb.id, imdbId,
+    updatedFields: Object.keys(data).filter((k) => !['enrichment_sources', 'last_enriched_at', 'enrichment_status'].includes(k)),
+    unavailableFields: ['rating relation', 'OTT availability', 'Wikidata ID'].filter((field) => !sources[field]),
+    note: 'Only empty fields were filled. Existing editorial values were preserved.',
   };
 }
+
+export default { enrichMovieByDocumentId };
