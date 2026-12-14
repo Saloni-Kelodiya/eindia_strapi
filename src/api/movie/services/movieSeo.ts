@@ -8,9 +8,9 @@ function clean(value: unknown): string | null {
 
 function extractJson(text: string): any {
   const cleaned = text
-    .replace(/^\`\`\`json\s*/i, '')
-    .replace(/^\`\`\`\s*/i, '')
-    .replace(/\s*\`\`\`$/i, '')
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
     .trim();
 
   try {
