@@ -1,54 +1,50 @@
 # Movie multi-source enrichment
 
-The Movie content type no longer performs synchronous TMDB-only enrichment during creation.
+Movie enrichment runs after create and after edits to the movie identity fields. It runs in the background so the Strapi Admin save is not blocked.
 
-## Identity and providers
+## Movie matching
 
-- **IMDb ID (`imdb_id`) is the matching key.** It must be an exact ID such as `tt0133093`. We intentionally do not match by title because titles can repeat.
-- **OMDb** supplies IMDb rating, vote count, Metascore, Rotten Tomatoes rating (when listed), plot, runtime, country and certification.
-- **Wikidata** is queried by the exact IMDb identifier (property P345) for structured facts such as country, original language, genres, directors, cast and received awards (P166), including award year when the statement has a date qualifier.
-- **TMDB** is optional supplemental coverage for cast, crew, trailer ID and available budget/box-office fields. It is no longer the sole or primary source; the workflow also enriches IMDb-linked ratings and Wikidata facts.
+1. Existing `tmdb_id` is used directly.
+2. Otherwise an exact IMDb ID (`tt...`) is resolved through TMDB Find.
+3. Otherwise the service searches TMDB using the movie title and release year.
+4. Title matching is deliberately strict. If there is no unique exact-title/year candidate, enrichment stops and records the reason in `enrichment_sources.tmdb`; it does not guess between remakes or same-name movies.
 
-No provider is treated as complete or authoritative for every field. The service records provider status and field-level provenance in `enrichment_sources`.
+## Providers and fields
+
+- **TMDB**: synopsis, release date/year, runtime, production countries, spoken languages, genres, poster, backdrop, cast, crew, trailer, certification, watch providers, user-submitted reviews, budget and revenue where present.
+- **OMDb** (requires `OMDB_API_KEY` and IMDb ID): IMDb rating/votes, Metascore, Rotten Tomatoes rating, plot/runtime/country/certification and domestic box-office text when available.
+- **Wikidata**: received awards (P166) matched by exact IMDb ID. These statements are saved as wins only; nominations are never inferred.
+- **Gemini** (requires `GEMINI_API_KEY`): SEO meta description and FAQs from collected provider facts. It is not used to invent cast, ratings, awards, release dates or OTT availability.
+
+TMDB poster/backdrop and selected cast/crew images are downloaded and uploaded into the Strapi Media Library using the legacy upload-service approach. Image uploads are concurrency-limited. Cast is capped at 50, crew at 30, cast photos at 10, and reviews at 10.
 
 ## Configuration
 
-Add provider keys to the Strapi environment. OMDb, TMDB and Gemini are optional; Wikidata needs no key:
-
 ```env
-OMDB_API_KEY=your_omdb_api_key
 TMDB_API_KEY=your_tmdb_api_key
+OMDB_API_KEY=your_omdb_api_key
 GEMINI_API_KEY=your_gemini_api_key
+IMAGE_CONCURRENCY=4
 ```
 
-Wikidata does not require an API key. If OMDb or TMDB is not configured or unavailable, the remaining providers still run. When `GEMINI_API_KEY` is configured, Gemini generates an SEO meta description and FAQs from the facts collected by the providers. The status is `completed` when at least two providers succeed, `partial` when one succeeds, and `failed` when none succeed.
+TMDB is required for title-based search and the primary movie metadata. OMDb and Gemini are optional. Wikidata requires no API key. No SERP provider has been wired into this branch yet; a SERP API key/provider must be selected and configured before search-engine discovery can run.
 
-Check OMDb's current API plan and usage terms before using it in a commercial production workflow.
+## Existing fields and safety
 
-## How it runs
+- The current Movie schema is reused; this change does not add duplicate fields.
+- Only empty fields are filled. Existing editorial values and manually selected relations/components are preserved.
+- Genre, language, release-year and age-rating records are matched or created and connected when missing.
+- Cast entries store actor and character names; an existing celebrity profile is connected only when an exact case-insensitive name match exists. The service does not create incomplete celebrity profiles.
+- Box-office verdict is never guessed. Values are saved only when the provider supplies them.
+- OTT rows are saved only when TMDB returns providers that match the existing `where_to_watch.platform` enum. TMDB watch-provider availability is regional and can be incomplete.
+- TMDB user reviews are external user-submitted reviews, not EntertainIndia editorial reviews.
+- The Movie `language` field is the site's content language (`en`/`hi`); the `languages` relation stores the movie's spoken languages.
+- The existing `rating` relation is not automatically populated because the rating collection's intended editorial meaning is not established by its schema. Numeric provider ratings are stored in the dedicated rating fields instead.
 
-1. When a Movie is created with a valid `imdb_id`, enrichment starts in the background so the Admin save request is not held open.
-2. Existing Movie records can be enriched or refreshed through the custom endpoint:
+## Status and diagnostics
 
-```http
-POST /api/movies/:documentId/enrich
-```
+Provider outcomes and field provenance are stored in `enrichment_sources`. The service also updates `last_enriched_at` and `enrichment_status`. An ambiguous title match is recorded as partial and requires adding the IMDb/TMDB ID or correcting the title/year. A field may remain empty when no provider publishes reliable data for that movie.
 
-3. The service only fills empty editorial fields. It does not overwrite existing title, description, runtime, country, certification, meta description, FAQs or relation values.
-4. Gemini SEO generation is optional and recorded separately as `enrichment_sources.seo_generation`; generated fields are attributed to `gemini_ai` in `field_sources`. The AI is instructed to use only collected facts and omit unsupported questions. Editorial review is still recommended before publication.
-5. Ratings and source-specific fields are stored separately. `enrichment_sources` records each provider status, fetch time and the source used for fields populated by the service.
-6. The result is reflected in `enrichment_status`: `completed`, `partial` or `failed`.
+## Cost and usage
 
-## Added Movie fields
-
-- `imdb_id`, `wikidata_id`
-- `imdb_rating`, `imdb_votes`, `metascore`, `rotten_tomatoes_rating`, `certification`
-- `wikidata_facts`, `enrichment_sources`
-- `last_enriched_at`, `enrichment_status`
-- Existing `metadescription` and `faqs` fields are populated by Gemini when empty; the schema is reused, not duplicated.
-
-The existing `tmdb_id` field is retained for compatibility and is resolved from IMDb ID when TMDB is configured.
-
-## Important limitations
-
-Movie awards are mapped into the existing repeatable `award` component only when it is empty. Wikidata's received-award statements are treated as wins; nominations are not inferred. Award year is included only when Wikidata supplies a date qualifier. This is a structured metadata enrichment workflow, not a guarantee that every Movie will have every field. OMDb coverage varies by title and plan; Wikidata is community-maintained and can be incomplete. It does not currently download poster/backdrop assets, create Strapi genre/language/celebrity relations, or invent missing awards or streaming-platform data. TMDB's available budget/revenue fields are mapped only when the existing box-office component is empty. Those should be added only with suitable licensed/official sources and verified matching rules.
+TMDB and OMDb usage is subject to their current API plans and terms. Gemini is called only when SEO fields are missing. Enrichment is event-driven, not a daily polling job. Review each provider's current terms before commercial production use.
