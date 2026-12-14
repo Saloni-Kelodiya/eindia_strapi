@@ -18,6 +18,7 @@ Add provider keys to the Strapi environment. OMDb, TMDB and Gemini are optional;
 ```env
 OMDB_API_KEY=your_omdb_api_key
 TMDB_API_KEY=your_tmdb_api_key
+GEMINI_API_KEY=your_gemini_api_key
 ```
 
 Wikidata does not require an API key. If OMDb or TMDB is not configured or unavailable, the remaining providers still run. When `GEMINI_API_KEY` is configured, Gemini generates an SEO meta description and FAQs from the facts collected by the providers. The status is `completed` when at least two providers succeed, `partial` when one succeeds, and `failed` when none succeed.
