@@ -2,15 +2,15 @@ type SeoContext = Record<string, unknown>;
 
 function clean(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const result = value.replace(/\\s+/g, ' ').trim();
+  const result = value.replace(/\s+/g, ' ').trim();
   return !result || result === 'N/A' ? null : result;
 }
 
 function extractJson(text: string): any {
   const cleaned = text
-    .replace(/^\`\`\`json\\s*/i, '')
-    .replace(/^\`\`\`\\s*/i, '')
-    .replace(/\\s*\`\`\`$/i, '')
+    .replace(/^\`\`\`json\s*/i, '')
+    .replace(/^\`\`\`\s*/i, '')
+    .replace(/\s*\`\`\`$/i, '')
     .trim();
 
   try {
