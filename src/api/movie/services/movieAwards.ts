@@ -38,7 +38,7 @@ async function findWikipediaMoviePage(title: string, year?: string): Promise<any
   const result = await wikiJson(url);
   const results = result?.query?.search || [];
   const exact = results.filter((item: any) => {
-    const pageTitle = String(item.title || '').replace(/ \(film\)$/i, '');
+    const pageTitle = String(item.title || '').replace(/ \((?:\d{4} )?film\)$/i, '');
     const sameTitle = normalize(pageTitle) === normalize(title);
     const yearMatch = !year || String(item.title || '').includes(year) || String(item.snippet || '').includes(year);
     return sameTitle && yearMatch && !/disambiguation/i.test(item.title || '');
