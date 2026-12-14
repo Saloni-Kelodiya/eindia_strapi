@@ -4,6 +4,7 @@ import path from 'path';
 import https from 'https';
 import axios from 'axios';
 import { generateMovieSeo } from './movieSeo';
+import { fetchWikipediaAwardsFallback } from './movieAwards';
 
 const UID = 'api::movie.movie';
 type AnyRecord = Record<string, any>;
@@ -245,6 +246,11 @@ export async function enrichMovieByDocumentId(documentId: string) {
     tmdbGet(`/movie/${tmdb.id}/reviews`, { page: '1', language: 'en-US' }).catch((e) => ({ results: [], error: e.message })),
     tmdbGet(`/movie/${tmdb.id}/watch/providers`).catch((e) => ({ results: {}, error: e.message })),
   ]);
+  // Wikipedia + Gemini runs only when the existing award provider returned no records
+  // and the movie has no awards already saved in Strapi.
+  const wikipediaAwards = (!wikidataAwards.data?.length && !(movie.award || []).length)
+    ? await fetchWikipediaAwardsFallback({ title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) })
+    : { status: 'skipped', data: [], message: 'Skipped because another source or existing movie data already contains awards.' };
   const omdbData = omdb.data || {};
   const data: AnyRecord = {};
   const sources: Record<string, string> = {};
@@ -401,11 +407,15 @@ export async function enrichMovieByDocumentId(documentId: string) {
     if (data.movie_review.length) sources.movie_review = 'tmdb_user_reviews';
   }
 
-  // Merge confirmed Wikidata awards with existing editorial awards; no AI-invented wins or nominations.
-  if (wikidataAwards.data?.length) {
+  // Use Wikidata first; Wikipedia + Gemini is a fallback only. Existing editorial awards are preserved.
+  const awardRows = wikidataAwards.data?.length ? wikidataAwards.data : (wikipediaAwards.data || []);
+  if (awardRows.length) {
     const existing = Array.isArray(movie.award) ? movie.award : [];
-    const merged = mergeUnique(existing, wikidataAwards.data, (a) => `${normalize(a.title)}|${a.year || ''}|${normalize(a.name)}`);
-    if (merged.length > existing.length) { data.award = merged; sources.award = 'wikidata_p166'; }
+    const merged = mergeUnique(existing, awardRows, (a) => `${normalize(a.title)}|${normalize(a.category)}|${a.year || ''}|${normalize(a.awardStatus)}|${normalize(a.name)}`);
+    if (merged.length > existing.length) {
+      data.award = merged;
+      sources.award = wikidataAwards.data?.length ? 'wikidata_p166' : 'wikipedia_gemini';
+    }
   }
 
   // SEO: generated only from the verified data already gathered above.
@@ -437,7 +447,8 @@ export async function enrichMovieByDocumentId(documentId: string) {
     field_sources: fieldSources,
     tmdb: { status: 'success', tmdb_id: tmdb.id, fetched_at: new Date().toISOString() },
     omdb: { status: omdb.status, fetched_at: new Date().toISOString(), message: omdb.message || null },
-    wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString() },
+    wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString(), message: wikidataAwards.message || null },
+    wikipedia_awards: { status: wikipediaAwards.status, fetched_at: new Date().toISOString(), page_title: wikipediaAwards.pageTitle || null, source_url: wikipediaAwards.sourceUrl || null, records: wikipediaAwards.data?.length || 0, message: wikipediaAwards.message || null },
     tmdb_reviews: { status: reviews?.error ? 'error' : (reviews?.results?.length ? 'success' : 'not_found'), fetched_at: new Date().toISOString() },
     tmdb_watch_providers: { status: providers?.error ? 'error' : 'fetched', fetched_at: new Date().toISOString() },
   };
