@@ -11,7 +11,7 @@ type AwardRow = {
   sourceUrl: string;
 };
 type AwardResult = {
-  status: 'success' | 'not_found' | 'not_configured' | 'error' | 'insufficient_data';
+  status: 'success' | 'not_found' | 'not_configured' | 'disabled' | 'error' | 'insufficient_data';
   data: AwardRow[];
   pageTitle?: string;
   sourceUrl?: string;
@@ -263,7 +263,7 @@ export async function fetchSerpAwardsFallback(_movie: {
   releaseDate?: string;
 }): Promise<AwardResult> {
   return {
-    status: 'not_configured',
+    status: 'disabled',
     data: [],
     message: 'SerpApi award extraction is disabled until result pages can be parsed and verified directly; no Gemini dependency is used.',
   };
