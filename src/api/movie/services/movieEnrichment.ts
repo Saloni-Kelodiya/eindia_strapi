@@ -36,9 +36,38 @@ function normalize(value: unknown): string {
   return String(value || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '');
 }
 async function json(url: string, headers: Record<string, string> = {}, timeout = 15000): Promise<any> {
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout) });
-  if (!response.ok) throw new Error(`HTTP ${response.status} from ${new URL(url).hostname}`);
-  return response.json();
+  const endpoint = new URL(url);
+  const endpointLabel = `${endpoint.hostname}${endpoint.pathname}`;
+  let lastError: any;
+
+  // Retry transient network failures. Do not retry HTTP errors such as 401/404.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout) });
+      if (!response.ok) throw new Error(`HTTP ${response.status} from ${endpoint.hostname}`);
+      return await response.json();
+    } catch (error: any) {
+      lastError = error;
+      const cause = error?.cause;
+      const isNetworkFailure =
+        error?.name === 'TypeError' ||
+        Boolean(cause?.code) ||
+        /fetch failed|network|socket|timeout/i.test(String(error?.message || ''));
+
+      if (!isNetworkFailure || attempt === 3) {
+        const detail = cause?.code
+          ? `${cause.code}: ${cause.message || error.message}`
+          : (error?.message || 'Unknown request error');
+        throw new Error(`Request failed for ${endpointLabel} after ${attempt} attempt(s): ${detail}`);
+      }
+
+      const detail = cause?.code || error?.message || 'network error';
+      strapi.log.warn(`[Movie Enrichment] Temporary request failure for ${endpointLabel} (attempt ${attempt}/3): ${detail}`);
+      await new Promise((resolve) => setTimeout(resolve, 500 * attempt));
+    }
+  }
+
+  throw lastError;
 }
 async function tmdbGet(pathname: string, params: Record<string, string> = {}): Promise<any> {
   const key = process.env.TMDB_API_KEY?.trim();
@@ -225,7 +254,20 @@ export async function enrichMovieByDocumentId(documentId: string) {
   }) as AnyRecord | null;
   if (!movie) throw new Error('Movie document was not found.');
 
-  const tmdb = await identifyTmdb(movie);
+  let tmdb: { id: string | null; data: AnyRecord | null; status: string; message?: string };
+  try {
+    tmdb = await identifyTmdb(movie);
+  } catch (error: any) {
+    const message = error?.message || 'Unknown TMDB identification error.';
+    strapi.log.error(`[Movie Enrichment] TMDB identification failed for ${documentId}: ${message}`);
+    const diagnostics = {
+      ...(movie.enrichment_sources || {}),
+      tmdb: { status: 'error', fetched_at: new Date().toISOString(), message },
+    };
+    await documents.update({ documentId, data: { enrichment_sources: diagnostics, enrichment_status: 'partial' } });
+    return { documentId, status: 'partial', sources: { tmdb: 'error' }, updatedFields: [], message };
+  }
+
   if (!tmdb.data || !tmdb.id) {
     const diagnostics = {
       ...(movie.enrichment_sources || {}),
