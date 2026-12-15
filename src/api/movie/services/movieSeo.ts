@@ -25,7 +25,7 @@ function extractJson(text: string): any {
 
 export type MovieSeoResult = {
   status: 'success' | 'not_configured' | 'insufficient_data' | 'error';
-  data: { metaDescription: string | null; faqs: Array<{ question: string; answer: string }> } | null;
+  data: { descriptionMarkdown: string | null; metaDescription: string | null; faqs: Array<{ question: string; answer: string }> } | null;
   message?: string;
 };
 
@@ -48,7 +48,7 @@ export async function generateMovieSeo(
 
   const prompt = `
 You are an SEO editor for an Indian movie information website.
-Create a search-friendly meta description and movie FAQs using ONLY the verified facts in the JSON below.
+Create a detailed, readable movie description, a search-friendly meta description and movie FAQs using ONLY the verified facts in the JSON below.
 
 OUTPUT LANGUAGE: ${language}
 
@@ -62,6 +62,12 @@ STRICT FACT RULES:
 - Keep answers direct, useful and specific to this exact movie.
 - Avoid generic filler, keyword stuffing, exaggerated claims and duplicate questions.
 - Do not simply copy the synopsis as the meta description.
+
+DESCRIPTION (Markdown for Strapi richtext):
+- Write 2-4 short paragraphs (about 100-180 words when enough facts exist; shorter when source data is limited).
+- Explain the verified premise, genre, release information and confirmed cast/director only when present in the input.
+- Use simple Markdown only: paragraphs and optionally **bold** labels. Do not use raw HTML, headings, links, lists or invented plot details.
+- If the synopsis is missing or too short to support a meaningful description, return an empty descriptionMarkdown string rather than inventing a story.
 
 META DESCRIPTION:
 - Write one natural, click-worthy SEO meta description.
@@ -77,6 +83,7 @@ FAQS:
 
 Return ONLY valid JSON in exactly this structure:
 {
+  "descriptionMarkdown": "",
   "metaDescription": "",
   "faqs": [
     { "question": "", "answer": "" }
@@ -110,6 +117,8 @@ ${JSON.stringify(context)}
       const generated = result?.candidates?.[0]?.content?.parts?.map((part: any) => part?.text || '').join('').trim();
       if (!generated) throw new Error('Gemini returned an empty response.');
       const parsed = extractJson(generated);
+      const descriptionMarkdown = typeof parsed?.descriptionMarkdown === 'string' ? parsed.descriptionMarkdown.trim() : '';
+      const safeDescription = descriptionMarkdown.length <= 12000 ? (descriptionMarkdown || null) : null;
       const metaDescription = clean(parsed?.metaDescription);
       const safeMetaDescription = metaDescription && metaDescription.length <= 160 ? metaDescription : null;
       const seen = new Set<string>();
@@ -123,8 +132,8 @@ ${JSON.stringify(context)}
           return item.question.length <= 255;
         })
         .slice(0, 8);
-      if (!safeMetaDescription && faqs.length === 0) throw new Error('Gemini output did not contain usable SEO content.');
-      return { status: 'success', data: { metaDescription: safeMetaDescription, faqs } };
+      if (!safeDescription && !safeMetaDescription && faqs.length === 0) throw new Error('Gemini output did not contain usable movie description or SEO content.');
+      return { status: 'success', data: { descriptionMarkdown: safeDescription, metaDescription: safeMetaDescription, faqs } };
     } catch (error: any) {
       strapi.log.warn(`[Movie SEO] Gemini ${model} failed: ${error.message}`);
     }
