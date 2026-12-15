@@ -291,10 +291,10 @@ export async function enrichMovieByDocumentId(documentId: string) {
   // Awards: collect Wikidata + SerpApi evidence and merge both. Wikipedia is the final fallback.
   // Existing editorial rows are preserved; external sources are still checked to fill missing awards.
   const awardMovie = { title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) };
-  const serpAwards = await fetchSerpAwardsFallback(awardMovie);
-  const wikipediaAwards = !serpAwards.data?.length
-    ? await fetchWikipediaAwardsFallback(awardMovie)
-    : { status: 'skipped', data: [], pageTitle: undefined, sourceUrl: undefined, message: 'Skipped because SerpApi already returned verified award records.' };
+  const [serpAwards, wikipediaAwards] = await Promise.all([
+    fetchSerpAwardsFallback(awardMovie),
+    fetchWikipediaAwardsFallback(awardMovie),
+  ]);
   const omdbData = omdb.data || {};
   const data: AnyRecord = {};
   const sources: Record<string, string> = {};
