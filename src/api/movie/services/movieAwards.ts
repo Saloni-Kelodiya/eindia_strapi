@@ -1,3 +1,4 @@
+import { load } from 'cheerio';
 type AwardRow = {
   title: string; category: string; year: number; awardStatus: 'Won' | 'Nominated';
   iconType: 'gold' | 'silver'; name: string; sourceName: string; sourceUrl: string;
@@ -41,13 +42,27 @@ async function searchWikipediaPages(query: string): Promise<any[]> {
   const result = await wikiJson(url);
   return result?.query?.search || [];
 }
+async function getWikipediaPageByTitle(title: string): Promise<any | null> {
+  const url = new URL('https://en.wikipedia.org/w/api.php');
+  url.searchParams.set('action', 'query');
+  url.searchParams.set('titles', title);
+  url.searchParams.set('format', 'json');
+  url.searchParams.set('formatversion', '2');
+  const result = await wikiJson(url);
+  const page = (result?.query?.pages || []).find((item: any) => !item?.missing && item?.pageid);
+  return page || null;
+}
 async function findWikipediaMoviePages(title: string, year?: string): Promise<any[]> {
+  const found = new Map<number, any>();
+  // Try the conventional dedicated accolades-list title first; this is deterministic and cheap.
+  const expectedListTitle = 'List of accolades received by ' + title;
+  const directList = await getWikipediaPageByTitle(expectedListTitle);
+  if (directList?.pageid) found.set(Number(directList.pageid), directList);
   const queries = [
     '"List of accolades received by ' + title + '"',
     '"' + title + '" accolades awards',
     '"' + title + '" film',
   ];
-  const found = new Map<number, any>();
   for (const query of queries) {
     const results = await searchWikipediaPages(query);
     for (const item of results) {
@@ -65,7 +80,6 @@ async function findWikipediaMoviePages(title: string, year?: string): Promise<an
     }
   }
   const pages = [...found.values()];
-  // Prefer dedicated accolades lists, then the exact movie article.
   pages.sort((a, b) => {
     const aList = /accolades|awards|nominations/i.test(String(a.title || '')) ? 1 : 0;
     const bList = /accolades|awards|nominations/i.test(String(b.title || '')) ? 1 : 0;
@@ -73,23 +87,87 @@ async function findWikipediaMoviePages(title: string, year?: string): Promise<an
   });
   return pages.slice(0, 3);
 }
+function htmlAwardsTables(html: string): any[] {
+  const $ = load(html);
+  const output: any[] = [];
+  $('table').each((_tableIndex, table) => {
+    const rows = $(table).find('tr').toArray();
+    const occupied: Record<number, { value: string; until: number }> = {};
+    const grid: string[][] = [];
+    rows.forEach((row, rowIndex) => {
+      const cells = $(row).children('th, td').toArray();
+      const values: string[] = [];
+      let col = 0;
+      const putOccupied = () => {
+        while (occupied[col] && occupied[col].until > rowIndex) {
+          values[col] = occupied[col].value;
+          col++;
+        }
+      };
+      putOccupied();
+      for (const cell of cells) {
+        putOccupied();
+        const value = $(cell).text().replace(/\[[0-9]+\]/g, '').replace(/\s+/g, ' ').trim();
+        const colspan = Math.max(1, Number($(cell).attr('colspan')) || 1);
+        const rowspan = Math.max(1, Number($(cell).attr('rowspan')) || 1);
+        for (let offset = 0; offset < colspan; offset++) {
+          values[col + offset] = value;
+          if (rowspan > 1) occupied[col + offset] = { value, until: rowIndex + rowspan };
+        }
+        col += colspan;
+      }
+      putOccupied();
+      grid.push(values);
+    });
+    const headerIndex = grid.findIndex((row) => {
+      const text = row.join(' ').toLowerCase();
+      return /award/.test(text) && /categor/.test(text) && /recipient/.test(text) && /result|outcome/.test(text);
+    });
+    if (headerIndex < 0) return;
+    const headers = grid[headerIndex].map((value) => value.toLowerCase());
+    const indexOf = (pattern: RegExp) => headers.findIndex((value) => pattern.test(value));
+    const awardIndex = indexOf(/award/);
+    const dateIndex = indexOf(/date|year/);
+    const categoryIndex = indexOf(/categor/);
+    const recipientIndex = indexOf(/recipient|winner/);
+    const resultIndex = indexOf(/result|outcome/);
+    if ([awardIndex, categoryIndex, recipientIndex, resultIndex].some((index) => index < 0)) return;
+    const previous: Record<number, string> = {};
+    for (const row of grid.slice(headerIndex + 1)) {
+      const expanded = row.map((value, index) => {
+        const normalized = String(value || '').trim();
+        if (normalized === '^' || normalized === '—' || normalized === '–') return previous[index] || '';
+        if (normalized) previous[index] = normalized;
+        return normalized;
+      });
+      const record = {
+        award: expanded[awardIndex] || '',
+        date: dateIndex >= 0 ? (expanded[dateIndex] || '') : '',
+        category: expanded[categoryIndex] || '',
+        recipients: expanded[recipientIndex] || '',
+        result: expanded[resultIndex] || '',
+      };
+      if (record.award || record.category || record.recipients) output.push(record);
+    }
+  });
+  return output;
+}
 async function getWikipediaAwardsContent(pageId: number, pageTitleHint: string): Promise<{ text: string; pageTitle: string; url: string } | null> {
   const url = new URL('https://en.wikipedia.org/w/api.php');
   url.searchParams.set('action', 'parse');
   url.searchParams.set('pageid', String(pageId));
-  url.searchParams.set('prop', 'sections|wikitext');
+  url.searchParams.set('prop', 'text|sections');
   url.searchParams.set('format', 'json');
   url.searchParams.set('formatversion', '2');
   const parsed = await wikiJson(url);
   const pageTitle = clean(parsed?.parse?.title) || pageTitleHint;
   const sourceUrl = 'https://en.wikipedia.org/wiki/' + encodeURIComponent(pageTitle.replace(/ /g, '_'));
-  const fullText = clean(parsed?.parse?.wikitext) || '';
   const isAccoladesList = /accolades|awards|nominations/i.test(pageTitle);
-  let relevantText = '';
+  let sourceMaterial = '';
   if (isAccoladesList) {
-    // Dedicated list pages commonly keep all award data in tables outside a single "Awards" section.
-    const tables = fullText.match(/\{\|[\s\S]*?\|\}/g) || [];
-    relevantText = tables.length ? tables.slice(0, 20).join('\n\n') : fullText;
+    const html = typeof parsed?.parse?.text === 'string' ? parsed.parse.text : '';
+    const rows = htmlAwardsTables(html);
+    if (rows.length) sourceMaterial = JSON.stringify(rows);
   } else {
     const sections = parsed?.parse?.sections || [];
     const targets = sections.filter((section: any) => /awards?|accolades|recognition|nominations/i.test(String(section.line || '')));
@@ -106,10 +184,10 @@ async function getWikipediaAwardsContent(pageId: number, pageTitleHint: string):
       const text = clean(sectionData?.parse?.wikitext);
       if (text) sectionTexts.push(text);
     }
-    relevantText = sectionTexts.join('\n\n');
+    sourceMaterial = sectionTexts.join('\n\n').slice(0, 28000);
   }
-  if (!relevantText.trim()) return null;
-  return { text: relevantText.slice(0, 28000), pageTitle, url: sourceUrl };
+  if (!sourceMaterial.trim()) return null;
+  return { text: sourceMaterial, pageTitle, url: sourceUrl };
 }
 function validateAwards(raw: any, movieTitle: string, sourceUrl: string): AwardRow[] {
   const rows = Array.isArray(raw?.awards) ? raw.awards : [];
@@ -155,12 +233,12 @@ export async function fetchWikipediaAwardsFallback(movie: { title?: string; rele
       }
       processedPages.push(section.pageTitle);
       const prompt = [
-        'Convert this Wikipedia movie awards material into structured CMS records. Use ONLY explicit source facts. Never use outside knowledge or infer missing years/outcomes.',
+        'Convert this Wikipedia awards table data into structured CMS records. Use ONLY explicit source facts. Never use outside knowledge or infer missing years/outcomes. The source may be JSON rows with award/date/category/recipients/result keys.',
         'Movie: ' + title,
         'Release year: ' + (year || 'not provided'),
         'Wikipedia page: ' + section.pageTitle,
         'Include only awards explicitly associated with this exact movie. Do not include unrelated awards of actors/crew.',
-        'One record per distinct ceremony and category. awardStatus must be exactly Won or Nominated. Skip unclear outcomes.',
+        'One record per distinct award category and recipient. awardStatus must be exactly Won or Nominated. Skip unclear outcomes. If the table repeats an award/date/result using ditto markers, those values have already been expanded; do not merge different categories or recipients.',
         'name MUST contain the Recipients cell exactly (person, movie/work, song and credited artists where shown). Do not replace recipients with the movie title unless the source itself names the movie as recipient.',
         'year is the award ceremony/result year, not automatically release year. Skip rows without a year.',
         'title is award ceremony name; category is category; name is the recipient/work cell. Do not default name to movie title.',
