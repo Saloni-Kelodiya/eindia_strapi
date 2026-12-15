@@ -292,10 +292,9 @@ export async function enrichMovieByDocumentId(documentId: string) {
   // Existing editorial rows are preserved; external sources are still checked to fill missing awards.
   const awardMovie = { title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) };
   const serpAwards = await fetchSerpAwardsFallback(awardMovie);
-  const hasVerifiedExternalAwards = Boolean(wikidataAwards.data?.length || serpAwards.data?.length);
-  const wikipediaAwards = !hasVerifiedExternalAwards
+  const wikipediaAwards = !serpAwards.data?.length
     ? await fetchWikipediaAwardsFallback(awardMovie)
-    : { status: 'skipped', data: [], pageTitle: undefined, sourceUrl: undefined, message: 'Skipped because Wikidata or SerpApi already returned verified award records.' };
+    : { status: 'skipped', data: [], pageTitle: undefined, sourceUrl: undefined, message: 'Skipped because SerpApi already returned verified award records.' };
   const omdbData = omdb.data || {};
   const data: AnyRecord = {};
   const sources: Record<string, string> = {};
