@@ -288,8 +288,8 @@ export async function enrichMovieByDocumentId(documentId: string) {
     tmdbGet(`/movie/${tmdb.id}/reviews`, { page: '1', language: 'en-US' }).catch((e) => ({ results: [], error: e.message })),
     tmdbGet(`/movie/${tmdb.id}/watch/providers`).catch((e) => ({ results: {}, error: e.message })),
   ]);
-  // Awards: collect Wikidata + SerpApi evidence and merge both. Wikipedia is the final fallback.
-  // Existing editorial rows are preserved; external sources are still checked to fill missing awards.
+  // Awards: collect Wikidata + SerpApi + Wikipedia evidence and merge/dedupe all verified rows.
+  // Existing editorial rows are preserved; all configured external sources are checked.
   const awardMovie = { title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) };
   const [serpAwards, wikipediaAwards] = await Promise.all([
     fetchSerpAwardsFallback(awardMovie),
