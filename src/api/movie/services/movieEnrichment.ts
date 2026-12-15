@@ -290,7 +290,6 @@ export async function enrichMovieByDocumentId(documentId: string) {
   ]);
   // Awards: collect Wikidata + SerpApi evidence and merge both. Wikipedia is the final fallback.
   // Existing editorial rows are preserved; external sources are still checked to fill missing awards.
-  const hasExistingAwards = (movie.award || []).length > 0;
   const awardMovie = { title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) };
   const serpAwards = await fetchSerpAwardsFallback(awardMovie);
   const hasVerifiedExternalAwards = Boolean(wikidataAwards.data?.length || serpAwards.data?.length);
@@ -452,7 +451,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     if (data.movie_review.length) sources.movie_review = 'tmdb_user_reviews';
   }
 
-  // Use Wikidata first; Wikipedia + Gemini is a fallback only. Existing editorial awards are preserved.
+  // Merge verified Wikidata, SerpApi/Gemini and (when needed) Wikipedia/Gemini records. Existing editorial awards are preserved.
   const awardRows = [...(wikidataAwards.data || []), ...(serpAwards.data || []), ...(wikipediaAwards.data || [])];
   if (awardRows.length) {
     const existing = Array.isArray(movie.award) ? movie.award : [];
