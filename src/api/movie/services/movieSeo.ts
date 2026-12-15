@@ -44,7 +44,7 @@ export async function generateMovieSeo(
     return { status: 'insufficient_data', data: null, message: 'Movie title is missing.' };
   }
 
-  const models = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.5-flash').split(',').map((item) => item.trim()).filter(Boolean);
+  const models = (process.env.GEMINI_MODELS || 'gemini-4-hydrogen,gemini-3.8-flash').split(',').map((item) => item.trim().replace(/-+$/, '')).filter(Boolean);
 
   const prompt = `
 You are an SEO editor for an Indian movie information website.
@@ -100,7 +100,7 @@ ${JSON.stringify(context)}
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(Number(process.env.GEMINI_SEO_TIMEOUT_MS) || 40000),
         body: JSON.stringify({
           system_instruction: {
             parts: [{ text: 'Generate factual movie SEO metadata. Return only valid JSON matching the requested schema.' }],
