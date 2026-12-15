@@ -549,7 +549,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     tmdb: { status: 'success', tmdb_id: tmdb.id, fetched_at: new Date().toISOString() },
     omdb: { status: omdb.status, fetched_at: new Date().toISOString(), message: omdb.message || null },
     wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString(), message: wikidataAwards.message || null },
-    serpapi_awards: { status: serpAwards.status, fetched_at: new Date().toISOString(), sources: serpAwards.sources || [], records: serpAwards.data?.length || 0, message: serpAwards.message || null },
+    serpapi_awards: { status: serpAwards.status, fetched_at: new Date().toISOString(), records: serpAwards.data?.length || 0, message: serpAwards.message || null },
     wikipedia_awards: { status: wikipediaAwards.status, fetched_at: new Date().toISOString(), page_title: wikipediaAwards.pageTitle || null, source_url: wikipediaAwards.sourceUrl || null, records: wikipediaAwards.data?.length || 0, message: wikipediaAwards.message || null },
     tmdb_reviews: { status: reviews?.error ? 'error' : (reviews?.results?.length ? 'success' : 'not_found'), fetched_at: new Date().toISOString() },
     tmdb_watch_providers: { status: providers?.error ? 'error' : 'fetched', fetched_at: new Date().toISOString() },
