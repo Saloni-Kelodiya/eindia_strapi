@@ -19,7 +19,7 @@ function scheduleMovieEnrichment(documentId: string, identityData: Record<string
   setTimeout(() => {
     enrichMovieByDocumentId(documentId)
       .then((result) => strapi.log.info(
-        `[Movie Enrichment] ${documentId}: ${result.status}; TMDB=${result.tmdbId || 'not matched'}; fields=${(result.updatedFields || []).join(', ')}`
+        `[Movie Enrichment] ${documentId}: ${result.status}; TMDB=${('tmdbId' in result ? result.tmdbId : null) || 'not matched'}; fields=${(result.updatedFields || []).join(', ')}`
       ))
       .catch((error) => strapi.log.error(`[Movie Enrichment] Failed for ${documentId}: ${error.message}`))
       .finally(() => pending.delete(documentId));
