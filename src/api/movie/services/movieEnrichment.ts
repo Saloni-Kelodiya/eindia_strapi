@@ -246,6 +246,68 @@ function mergeUnique(existing: any[], incoming: any[], keyFn: (x: any) => string
   return [...map.values()];
 }
 
+/**
+ * Awards are independent of TMDB. If TMDB is unavailable, still try the
+ * IMDb-linked Wikidata records and the dedicated Wikipedia accolades table.
+ */
+async function enrichAwardsWithoutTmdb(
+  documents: any,
+  movie: AnyRecord,
+  documentId: string,
+  tmdbStatus: string,
+  tmdbMessage?: string,
+) {
+  const movieTitle = clean(movie.title) || 'Unknown movie';
+  const [wikidataAwards, wikipediaAwards] = await Promise.all([
+    fetchWikidataAwards(clean(movie.imdb_id), movieTitle),
+    fetchWikipediaAwardsFallback({ title: clean(movie.title), releaseDate: clean(movie.releaseDate) }),
+  ]);
+
+  const existing = Array.isArray(movie.award) ? movie.award : [];
+  const incoming = [...(wikidataAwards.data || []), ...(wikipediaAwards.data || [])];
+  const merged = mergeUnique(existing, incoming, (award) =>
+    `${normalize(award.title)}|${normalize(award.category)}|${award.year || ''}|${normalize(award.awardStatus)}|${normalize(award.name)}`,
+  );
+  const awardChanged = merged.length > existing.length;
+  const fieldSources = { ...((movie.enrichment_sources || {}).field_sources || {}) };
+  if (awardChanged) {
+    fieldSources.award = [
+      wikidataAwards.data?.length ? 'wikidata_p166' : '',
+      wikipediaAwards.data?.length ? 'wikipedia_table' : '',
+    ].filter(Boolean).join('+');
+  }
+
+  const diagnostics = {
+    ...(movie.enrichment_sources || {}),
+    field_sources: fieldSources,
+    tmdb: { status: tmdbStatus, fetched_at: new Date().toISOString(), message: tmdbMessage || null },
+    wikidata_awards: {
+      status: wikidataAwards.status, fetched_at: new Date().toISOString(),
+      message: wikidataAwards.message || null,
+    },
+    wikipedia_awards: {
+      status: wikipediaAwards.status, fetched_at: new Date().toISOString(),
+      page_title: wikipediaAwards.pageTitle || null,
+      source_url: wikipediaAwards.sourceUrl || null,
+      records: wikipediaAwards.data?.length || 0,
+      message: wikipediaAwards.message || null,
+    },
+  };
+
+  await documents.update({
+    documentId,
+    data: { ...(awardChanged ? { award: merged } : {}), enrichment_sources: diagnostics, enrichment_status: 'partial' },
+  });
+
+  return {
+    documentId,
+    status: 'partial',
+    sources: { tmdb: tmdbStatus, wikidataAwards: wikidataAwards.status, wikipediaAwards: wikipediaAwards.status },
+    updatedFields: awardChanged ? ['award'] : [],
+    message: tmdbMessage || 'TMDB details were unavailable; independent awards sources were checked.',
+  };
+}
+
 export async function enrichMovieByDocumentId(documentId: string) {
   const documents = (strapi as any).documents(UID);
   const movie = await documents.findOne({
@@ -260,21 +322,11 @@ export async function enrichMovieByDocumentId(documentId: string) {
   } catch (error: any) {
     const message = error?.message || 'Unknown TMDB identification error.';
     strapi.log.error(`[Movie Enrichment] TMDB identification failed for ${documentId}: ${message}`);
-    const diagnostics = {
-      ...(movie.enrichment_sources || {}),
-      tmdb: { status: 'error', fetched_at: new Date().toISOString(), message },
-    };
-    await documents.update({ documentId, data: { enrichment_sources: diagnostics, enrichment_status: 'partial' } });
-    return { documentId, status: 'partial', sources: { tmdb: 'error' }, updatedFields: [], message };
+    return enrichAwardsWithoutTmdb(documents, movie, documentId, 'error', message);
   }
 
   if (!tmdb.data || !tmdb.id) {
-    const diagnostics = {
-      ...(movie.enrichment_sources || {}),
-      tmdb: { status: tmdb.status, fetched_at: new Date().toISOString(), message: tmdb.message || null },
-    };
-    await documents.update({ documentId, data: { enrichment_sources: diagnostics, enrichment_status: 'partial' } });
-    return { documentId, status: 'partial', sources: { tmdb: tmdb.status }, updatedFields: [], message: tmdb.message };
+    return enrichAwardsWithoutTmdb(documents, movie, documentId, tmdb.status, tmdb.message);
   }
 
   const details = tmdb.data;
