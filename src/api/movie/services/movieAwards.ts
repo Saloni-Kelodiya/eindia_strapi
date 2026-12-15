@@ -104,8 +104,8 @@ export async function fetchWikipediaAwardsFallback(movie: { title?: string; rele
       'Convert this Wikipedia movie awards section into structured CMS records. Use ONLY the source text. Never use outside knowledge or infer missing years/outcomes.',
       'Movie: ' + title, 'Release year: ' + (year || 'not provided'), 'Wikipedia article: ' + section.pageTitle,
       'Include only awards explicitly associated with this movie. Do not include personal awards of actors/crew unless the table clearly identifies this movie as the nominated/winning work.',
-      'One record per distinct ceremony and category. awardStatus must be exactly Won or Nominated. Skip unclear outcomes.
-- name MUST contain the Recipients cell exactly (person, movie/work, song and credited artists where shown). Do not replace recipients with the movie title unless the Recipients cell itself names the movie.',
+      'One record per distinct ceremony and category. awardStatus must be exactly Won or Nominated. Skip unclear outcomes.',
+      'name MUST contain the Recipients cell exactly (person, movie/work, song and credited artists where shown). Do not replace recipients with the movie title unless the Recipients cell itself names the movie.',
       'year is award ceremony/result year, not automatically release year. Skip rows without a year.',
       'title is award ceremony name; category is category; name MUST be the Recipients cell exactly as shown in the source table (person, film/work, song/artist credit). Do not default name to the movie title.',
       'Do not create awards from unsupported prose. Remove duplicates. Return empty awards if none.',
