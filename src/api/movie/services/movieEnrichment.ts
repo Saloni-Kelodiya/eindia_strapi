@@ -207,7 +207,7 @@ async function fetchOmdb(imdbId: string | null): Promise<any> {
     return data?.Response === 'True' ? { status: 'success', data } : { status: 'not_found', data: null, message: data?.Error };
   } catch (e: any) { return { status: 'error', data: null, message: e.message }; }
 }
-async function fetchWikidataAwards(imdbId: string | null): Promise<any> {
+async function fetchWikidataAwards(imdbId: string | null, movieTitle: string): Promise<any> {
   if (!imdbId) return { status: 'skipped_no_imdb_id', data: [] };
   const query = `SELECT DISTINCT ?award ?awardLabel ?awardDate WHERE { ?item wdt:P345 "${imdbId}". ?item p:P166 ?s. ?s ps:P166 ?award. OPTIONAL { ?s pq:P585 ?awardDate. } SERVICE wikibase:label { bd:serviceParam wikibase:language "en". } } ORDER BY ?awardDate LIMIT 100`;
   try {
@@ -218,7 +218,7 @@ async function fetchWikidataAwards(imdbId: string | null): Promise<any> {
       const title = clean(row.awardLabel?.value);
       if (!title) return null;
       const year = clean(row.awardDate?.value)?.match(/\d{4}/)?.[0];
-      return { title, name: title, category: 'Award', ...(year ? { year: Number(year) } : {}), awardStatus: 'Won', iconType: 'gold', sourceName: 'Wikidata', ...(clean(row.award?.value) ? { sourceUrl: clean(row.award.value) } : {}) };
+      return { title, name: movieTitle, category: 'Award', ...(year ? { year: Number(year) } : {}), awardStatus: 'Won', iconType: 'gold', sourceName: 'Wikidata', ...(clean(row.award?.value) ? { sourceUrl: clean(row.award.value) } : {}) };
     }).filter(Boolean);
     return { status: awards.length ? 'success' : 'not_found', data: awards };
   } catch (e: any) { return { status: 'error', data: [], message: e.message }; }
@@ -284,20 +284,19 @@ export async function enrichMovieByDocumentId(documentId: string) {
   const imdbId = clean(movie.imdb_id) || clean(details.external_ids?.imdb_id);
   const [omdb, wikidataAwards, reviews, providers] = await Promise.all([
     fetchOmdb(imdbId),
-    fetchWikidataAwards(imdbId),
+    fetchWikidataAwards(imdbId, clean(movie.title) || clean(details.title) || 'Unknown movie'),
     tmdbGet(`/movie/${tmdb.id}/reviews`, { page: '1', language: 'en-US' }).catch((e) => ({ results: [], error: e.message })),
     tmdbGet(`/movie/${tmdb.id}/watch/providers`).catch((e) => ({ results: {}, error: e.message })),
   ]);
-  // Awards fallback order: Wikidata -> SerpApi search evidence -> Wikipedia article.
-  // Existing editorial awards are preserved and prevent unnecessary paid searches.
+  // Awards: collect Wikidata + SerpApi evidence and merge both. Wikipedia is the final fallback.
+  // Existing editorial rows are preserved; external sources are still checked to fill missing awards.
   const hasExistingAwards = (movie.award || []).length > 0;
   const awardMovie = { title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) };
-  const serpAwards = (!wikidataAwards.data?.length && !hasExistingAwards)
-    ? await fetchSerpAwardsFallback(awardMovie)
-    : { status: 'skipped', data: [], sources: [], message: 'Skipped because Wikidata or existing movie data already contains awards.' };
-  const wikipediaAwards = (!wikidataAwards.data?.length && !serpAwards.data?.length && !hasExistingAwards)
+  const serpAwards = await fetchSerpAwardsFallback(awardMovie);
+  const hasVerifiedExternalAwards = Boolean(wikidataAwards.data?.length || serpAwards.data?.length);
+  const wikipediaAwards = !hasVerifiedExternalAwards
     ? await fetchWikipediaAwardsFallback(awardMovie)
-    : { status: 'skipped', data: [], pageTitle: undefined, sourceUrl: undefined, message: 'Skipped because a higher-priority source or existing movie data already contains awards.' };
+    : { status: 'skipped', data: [], pageTitle: undefined, sourceUrl: undefined, message: 'Skipped because Wikidata or SerpApi already returned verified award records.' };
   const omdbData = omdb.data || {};
   const data: AnyRecord = {};
   const sources: Record<string, string> = {};
@@ -311,7 +310,6 @@ export async function enrichMovieByDocumentId(documentId: string) {
   fill('imdb_id', imdbId, 'tmdb_external_ids');
   fill('title', clean(details.title) || clean(details.original_title), 'tmdb');
   fill('slug', slug(clean(details.title) || clean(details.original_title) || movie.title), 'tmdb');
-  fill('description', clean(localizedDetails?.overview) || clean(details.overview) || clean(omdbData.Plot), localizedDetails?.overview ? 'tmdb_hi' : 'tmdb/omdb');
   fill('releaseDate', dateOnly(details.release_date) || dateOnly(omdbData.Released), 'tmdb/omdb');
   fill('duration', details.runtime ? `${details.runtime} min` : clean(omdbData.Runtime), 'tmdb/omdb');
   fill('country', (details.production_countries || []).map((x: any) => x.name).filter(Boolean).join(', ') || clean(omdbData.Country), 'tmdb/omdb');
@@ -455,17 +453,19 @@ export async function enrichMovieByDocumentId(documentId: string) {
   }
 
   // Use Wikidata first; Wikipedia + Gemini is a fallback only. Existing editorial awards are preserved.
-  const awardRows = wikidataAwards.data?.length ? wikidataAwards.data : (serpAwards.data?.length ? serpAwards.data : (wikipediaAwards.data || []));
+  const awardRows = [...(wikidataAwards.data || []), ...(serpAwards.data || []), ...(wikipediaAwards.data || [])];
   if (awardRows.length) {
     const existing = Array.isArray(movie.award) ? movie.award : [];
     const merged = mergeUnique(existing, awardRows, (a) => `${normalize(a.title)}|${normalize(a.category)}|${a.year || ''}|${normalize(a.awardStatus)}|${normalize(a.name)}`);
     if (merged.length > existing.length) {
       data.award = merged;
-      sources.award = wikidataAwards.data?.length ? 'wikidata_p166' : (serpAwards.data?.length ? 'serpapi_gemini' : 'wikipedia_gemini');
+      sources.award = [wikidataAwards.data?.length ? 'wikidata_p166' : '', serpAwards.data?.length ? 'serpapi_gemini' : '', wikipediaAwards.data?.length ? 'wikipedia_gemini' : ''].filter(Boolean).join('+');
     }
   }
 
-  // SEO: generated only from the verified data already gathered above.
+  // Gemini description + SEO: generated only from verified source facts gathered above.
+  const previousDescriptionSource = (movie.enrichment_sources || {}).field_sources?.description;
+  const descriptionIsAutoGenerated = !clean(movie.description) || ['tmdb', 'tmdb/omdb', 'tmdb_hi', 'gemini_ai'].includes(previousDescriptionSource);
   const seoContext = {
     title: clean(movie.title) || clean(details.title),
     synopsis: clean(movie.description) || clean(details.overview) || clean(omdbData.Plot),
@@ -480,9 +480,13 @@ export async function enrichMovieByDocumentId(documentId: string) {
     certification,
     imdbRating: num(omdbData.imdbRating),
   };
-  if (!clean(movie.metadescription) || !movie.faqs?.length) {
+  if (descriptionIsAutoGenerated || !clean(movie.metadescription) || !movie.faqs?.length) {
     const seo = await generateMovieSeo(seoContext, movie.language === 'hi' ? 'Hindi' : 'English');
     if (seo.status === 'success' && seo.data) {
+      if (descriptionIsAutoGenerated && seo.data.descriptionMarkdown) {
+        data.description = seo.data.descriptionMarkdown;
+        sources.description = 'gemini_ai';
+      }
       fill('metadescription', seo.data.metaDescription, 'gemini_ai');
       if (!movie.faqs?.length && seo.data.faqs?.length) { data.faqs = seo.data.faqs; sources.faqs = 'gemini_ai'; }
     }
