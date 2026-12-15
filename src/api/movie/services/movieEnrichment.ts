@@ -340,7 +340,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     tmdbGet(`/movie/${tmdb.id}/reviews`, { page: '1', language: 'en-US' }).catch((e) => ({ results: [], error: e.message })),
     tmdbGet(`/movie/${tmdb.id}/watch/providers`).catch((e) => ({ results: {}, error: e.message })),
   ]);
-  // Awards: collect Wikidata + SerpApi + Wikipedia evidence and merge/dedupe all verified rows.
+  // Awards: collect Wikidata + deterministic Wikipedia-table records and merge/dedupe verified rows.
   // Existing editorial rows are preserved; all configured external sources are checked.
   const awardMovie = { title: clean(movie.title) || clean(details.title), releaseDate: clean(movie.releaseDate) || clean(details.release_date) };
   const [serpAwards, wikipediaAwards] = await Promise.all([
@@ -502,14 +502,14 @@ export async function enrichMovieByDocumentId(documentId: string) {
     if (data.movie_review.length) sources.movie_review = 'tmdb_user_reviews';
   }
 
-  // Merge verified Wikidata, SerpApi/Gemini and (when needed) Wikipedia/Gemini records. Existing editorial awards are preserved.
+  // Merge verified Wikidata and deterministic Wikipedia-table records. Existing editorial awards are preserved.
   const awardRows = [...(wikidataAwards.data || []), ...(serpAwards.data || []), ...(wikipediaAwards.data || [])];
   if (awardRows.length) {
     const existing = Array.isArray(movie.award) ? movie.award : [];
     const merged = mergeUnique(existing, awardRows, (a) => `${normalize(a.title)}|${normalize(a.category)}|${a.year || ''}|${normalize(a.awardStatus)}|${normalize(a.name)}`);
     if (merged.length > existing.length) {
       data.award = merged;
-      sources.award = [wikidataAwards.data?.length ? 'wikidata_p166' : '', serpAwards.data?.length ? 'serpapi_gemini' : '', wikipediaAwards.data?.length ? 'wikipedia_gemini' : ''].filter(Boolean).join('+');
+      sources.award = [wikidataAwards.data?.length ? 'wikidata_p166' : '', serpAwards.data?.length ? 'serpapi_gemini' : '', wikipediaAwards.data?.length ? 'wikipedia_table' : ''].filter(Boolean).join('+');
     }
   }
 
