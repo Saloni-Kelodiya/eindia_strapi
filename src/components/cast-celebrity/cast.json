@@ -1,0 +1,31 @@
+{
+  "collectionName": "components_cast_celebrity_casts",
+  "info": {
+    "displayName": "Cast"
+  },
+  "options": {},
+  "attributes": {
+    "characterName": {
+      "type": "string"
+    },
+    "celebrities_profiles": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::celebrities-profile.celebrities-profile"
+    },
+    "realName": {
+      "type": "string"
+    },
+    "image": {
+      "type": "media",
+      "multiple": false,
+      "allowedTypes": [
+        "images",
+        "files",
+        "videos",
+        "audios"
+      ]
+    }
+  },
+  "config": {}
+}

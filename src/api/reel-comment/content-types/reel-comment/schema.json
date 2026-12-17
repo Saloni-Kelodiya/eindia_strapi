@@ -1,0 +1,30 @@
+{
+  "kind": "collectionType",
+  "collectionName": "reel_comments",
+  "info": {
+    "singularName": "reel-comment",
+    "pluralName": "reel-comments",
+    "displayName": "Reel Comment"
+  },
+  "options": {
+    "draftAndPublish": true
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "text": {
+      "type": "string"
+    },
+    "author": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "plugin::users-permissions.user",
+      "inversedBy": "reel_comments"
+    },
+    "reel": {
+      "type": "relation",
+      "relation": "manyToOne",
+      "target": "api::reel.reel",
+      "inversedBy": "reels"
+    }
+  }
+}

@@ -1,0 +1,38 @@
+{
+  "kind": "collectionType",
+  "collectionName": "describe_pages",
+  "info": {
+    "singularName": "describe-page",
+    "pluralName": "describe-pages",
+    "displayName": "DescribePage"
+  },
+  "options": {
+    "draftAndPublish": true
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "pageName": {
+      "type": "string"
+    },
+    "slug": {
+      "type": "uid",
+      "targetField": "pageName"
+    },
+    "meta_title": {
+      "type": "string",
+      "maxLength": 120
+    },
+    "meta_description": {
+      "type": "text",
+      "maxLength": 220
+    },
+    "description": {
+      "type": "richtext"
+    },
+    "faqs": {
+      "type": "component",
+      "component": "web-series.faqs",
+      "repeatable": true
+    }
+  }
+}

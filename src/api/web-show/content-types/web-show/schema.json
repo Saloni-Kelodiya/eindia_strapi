@@ -1,0 +1,160 @@
+{
+  "kind": "collectionType",
+  "collectionName": "web_shows",
+  "info": {
+    "singularName": "web-show",
+    "pluralName": "web-shows",
+    "displayName": "Web Show"
+  },
+  "options": {
+    "draftAndPublish": true
+  },
+  "pluginOptions": {},
+  "attributes": {
+    "language": {
+      "type": "enumeration",
+      "enum": [
+        "en",
+        "hi"
+      ]
+    },
+    "title": {
+      "type": "string"
+    },
+    "slug": {
+      "type": "uid",
+      "targetField": "title"
+    },
+    "poster": {
+      "type": "media",
+      "multiple": false,
+      "allowedTypes": [
+        "images",
+        "files"
+      ]
+    },
+    "backdrop_poster": {
+      "type": "media",
+      "multiple": false,
+      "allowedTypes": [
+        "images",
+        "files"
+      ]
+    },
+    "metadescription": {
+      "type": "text",
+      "maxLength": 150
+    },
+    "description": {
+      "type": "richtext"
+    },
+    "category": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "api::category.category"
+    },
+    "releasedate": {
+      "type": "date"
+    },
+    "tagline": {
+      "type": "string"
+    },
+    "country": {
+      "type": "string"
+    },
+    "trending": {
+      "type": "boolean"
+    },
+    "languages": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::language.language"
+    },
+    "age_rating": {
+      "type": "enumeration",
+      "enum": [
+        "U",
+        "UA",
+        "UA7+",
+        "UA10+",
+        "UA13+",
+        "UA16+",
+        "U/A 7+",
+        "U/A 10+",
+        "U/A 13+",
+        "U/A 16+",
+        "A (18+)",
+        "A",
+        "S",
+        "G",
+        "PG",
+        "PG-13",
+        "R",
+        "NC-17",
+        "TV-MA"
+      ]
+    },
+    "genres": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::genre.genre"
+    },
+    "trailer_id": {
+      "type": "string"
+    },
+    "rating": {
+      "type": "decimal"
+    },
+    "total_seasons": {
+      "type": "integer"
+    },
+    "watching_platform": {
+      "type": "component",
+      "component": "movie-elements.where-to-watch",
+      "repeatable": true
+    },
+    "seasons": {
+      "type": "component",
+      "component": "seasons.seasons",
+      "repeatable": true
+    },
+    "faqs": {
+      "type": "component",
+      "component": "web-series.faqs",
+      "repeatable": true
+    },
+    "gallery": {
+      "type": "component",
+      "component": "web-series.season-gallery",
+      "repeatable": true
+    },
+    "tag": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "api::tag.tag"
+    },
+    "production_company": {
+      "type": "string"
+    },
+    "total_votes": {
+      "type": "string"
+    },
+    "runtime": {
+      "type": "string"
+    },
+    "author": {
+      "type": "relation",
+      "relation": "oneToOne",
+      "target": "plugin::users-permissions.user"
+    },
+    "web_show_reviews": {
+      "type": "relation",
+      "relation": "oneToMany",
+      "target": "api::web-show-review.web-show-review",
+      "mappedBy": "web_show"
+    },
+    "tmdb_id": {
+      "type": "string"
+    }
+  }
+}

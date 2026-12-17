@@ -1,0 +1,19 @@
+{
+  "collectionName": "components_ai_article_faqs",
+  "info": {
+    "displayName": "faq",
+    "description": "A question/answer pair; used to build the FAQPage schema"
+  },
+  "options": {},
+  "attributes": {
+    "question": {
+      "type": "string",
+      "required": true
+    },
+    "answer": {
+      "type": "text",
+      "required": true
+    }
+  },
+  "config": {}
+}
