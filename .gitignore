@@ -9,3 +9,4 @@ logs/
 *.log
 .strapi/
 .strapi-updater.json
+_backup_untracked/
