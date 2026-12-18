@@ -6,6 +6,7 @@ import {
   Box,
   Button,
   Checkbox,
+  Field,
   Flex,
   Loader,
   Table,
@@ -166,13 +167,15 @@ const MovieAwards = () => {
           <form onSubmit={onSearch}>
             <Flex gap={4} alignItems="flex-end" wrap="wrap">
               <Box style={{ minWidth: 280 }}>
-                <TextInput
-                  label="Search movies"
+                <Field.Root>
+                  <Field.Label>Search movies</Field.Label>
+                  <TextInput
                   name="search"
                   placeholder="e.g. Pathaan"
                   value={search}
                   onChange={(e: any) => setSearch(e.target.value)}
-                />
+                  />
+                </Field.Root>
               </Box>
               <Button type="submit" variant="secondary">Search</Button>
               <Checkbox checked={missing} onCheckedChange={(v: boolean) => setMissing(!!v)}>
@@ -183,29 +186,33 @@ const MovieAwards = () => {
         </Box>
 
         <Box marginTop={6} padding={6} background="neutral0" shadow="filterShadow" hasRadius>
-          <Typography variant="beta" as="h2">Movie not in the list?</Typography>
-          <Typography variant="pi" textColor="neutral600" as="p">
+          <Typography variant="beta" tag="h2">Movie not in the list?</Typography>
+          <Typography variant="pi" textColor="neutral600" tag="p">
             Type the title and release date. A draft Movie is created (if it does not exist yet) and its awards are found.
           </Typography>
           <form onSubmit={addAndRun}>
             <Flex gap={4} alignItems="flex-end" wrap="wrap" marginTop={4}>
               <Box style={{ minWidth: 280 }}>
-                <TextInput
-                  label="Movie title"
+                <Field.Root>
+                  <Field.Label>Movie title</Field.Label>
+                  <TextInput
                   name="newTitle"
                   placeholder="e.g. Pathaan"
                   value={newTitle}
                   onChange={(e: any) => setNewTitle(e.target.value)}
-                />
+                  />
+                </Field.Root>
               </Box>
               <Box>
-                <TextInput
-                  label="Release date"
+                <Field.Root>
+                  <Field.Label>Release date</Field.Label>
+                  <TextInput
                   name="newDate"
                   type="date"
                   value={newDate}
                   onChange={(e: any) => setNewDate(e.target.value)}
-                />
+                  />
+                </Field.Root>
               </Box>
               <Button type="submit" loading={running} disabled={running || newTitle.trim().length < 2 || !newDate}>
                 Add movie and find awards
@@ -223,7 +230,7 @@ const MovieAwards = () => {
 
         <Box marginTop={6} padding={6} background="neutral0" shadow="filterShadow" hasRadius>
           <Flex justifyContent="space-between" alignItems="center">
-            <Typography variant="beta" as="h2">Movies</Typography>
+            <Typography variant="beta" tag="h2">Movies</Typography>
             <Button onClick={runSelected} loading={running} disabled={running || selected.length === 0}>
               Find awards for {selected.length || ''} selected
             </Button>
@@ -300,7 +307,7 @@ const MovieAwards = () => {
                                 {r.saved ? `+${r.added} added · ${r.won}/${r.total} won · draft saved` : 'Nothing new found'}
                               </Badge>
                               {r.notes.slice(0, 3).map((n) => (
-                                <Typography key={n} variant="pi" textColor="neutral600" as="p">• {n}</Typography>
+                                <Typography key={n} variant="pi" textColor="neutral600" tag="p">• {n}</Typography>
                               ))}
                             </Box>
                           )}

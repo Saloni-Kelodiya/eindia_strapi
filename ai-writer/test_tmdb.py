@@ -168,3 +168,36 @@ fields, _ = c.build_fields({"awards": aw, "bio_markdown": "x"}, "Shraddha Kapoor
                            {"title": None, "url": None, "birthdate": None, "deathdate": None, "spouse": None}, set())
 assert len(fields["awards"]) == 3 and fields["total_awards"] == 1, fields["awards"]
 print("WIKIPEDIA AWARDS LIST OK")
+
+# Awards page whose tables have NO award column (award name in the heading / paragraph above the table),
+# found under a shorter title than the article ("Aishwarya Rai Bachchan" -> "... received by Aishwarya Rai")
+AR_HTML = (
+    "<h2>Awards and nominations</h2>"
+    "<table class='wikitable'><tr><th>Year</th><th>Film</th><th>Category</th><th>Result</th><th>Ref.</th></tr>"
+    "<tr><td>2010</td><td>—N/a</td><td>Film Actor of Decade – Female</td><td>Won</td><td></td></tr></table>"
+    "<div class='mw-heading'><h3>Filmfare Awards</h3></div>"
+    "<table class='wikitable'><tr><th>Year</th><th>Film</th><th>Category</th><th>Result</th><th>Ref.</th></tr>"
+    "<tr><td>2000</td><td>Hum Dil De Chuke Sanam</td><td>Best Actress</td><td>Won</td><td><sup>[1]</sup></td></tr>"
+    "<tr><td>2003</td><td>Devdas</td><td>Best Actress</td><td>Won</td><td></td></tr></table>"
+    "<h3>Other film awards</h3><p>The <a href='/wiki/Screen_Awards'>Screen Awards</a> are presented annually.</p>"
+    "<table class='wikitable'><tr><th>Year</th><th>Film</th><th>Category</th><th>Result</th><th>Ref.</th></tr>"
+    "<tr><td>1998</td><td>Aur Pyaar Ho Gaya</td><td>Best Female Debut</td><td>Nominated</td><td></td></tr></table>")
+class _ARClient:
+    asked = []
+    async def get(self, url, params=None, **k):
+        if params.get("list") == "search":
+            return _Resp({"query": {"search": []}})
+        _ARClient.asked.append(params.get("page"))
+        if params.get("page") == "List of awards and nominations received by Aishwarya Rai":
+            return _Resp({"parse": {"text": AR_HTML}})
+        return _Resp({"error": {"code": "missingtitle"}})
+ar = _a.run(c.wiki_award_rows(_ARClient(), "Aishwarya Rai Bachchan", "Aishwarya Rai"))
+assert [(a["name"], a["category"], a["year"], a["project"], a["won"]) for a in ar] == [
+    ("Filmfare Awards", "Best Actress", "2000", "Hum Dil De Chuke Sanam", True),
+    ("Filmfare Awards", "Best Actress", "2003", "Devdas", True),
+    ("Screen Awards", "Best Female Debut", "1998", "Aur Pyaar Ho Gaya", False)], ar   # generic-heading table skipped
+assert _ARClient.asked[0] == "List of awards and nominations received by Aishwarya Rai Bachchan"
+# without the typed name, the "drop the surname" try still finds it
+_ARClient.asked = []
+assert len(_a.run(c.wiki_award_rows(_ARClient(), "Aishwarya Rai Bachchan"))) == 3
+print("AWARDS PAGE BY SHORT NAME + HEADINGS OK")

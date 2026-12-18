@@ -57,7 +57,7 @@ assert f["trending"] is False and f["language"] == "en"
 assert f["personalLife"]["maritalStatus"] == " Married"
 assert "current_address" not in f["personalLife"] and "affairs" not in f["personalLife"]
 assert f["personalLife"]["hobbies"] == c.NOT_DISCLOSED            # "(reported)" is removed
-assert [s["platform"] for s in f["social_account"]] == ["Instagram"]
+assert f["social_account"] == []          # only TMDB / Wikidata-confirmed accounts are used now
 assert [p["title"] for p in f["upcomingprojects"]] == ["Film B"]  # Film A: no read source; Sikandar: already released
 assert f["upcomingprojects"][0]["releaseDate"] == "2027-03-01"
 assert [t["year"] for t in f["carrerTimeline"]] == ["1988", "1992"]

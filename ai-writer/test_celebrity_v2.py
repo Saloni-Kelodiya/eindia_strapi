@@ -54,7 +54,7 @@ assert t["id"] == 77 and t["imdb_id"] == "nm1234567"
 assert t["avatar_url"] == "https://image.tmdb.org/t/p/w500/main.jpg"
 assert t["bg_url"] == "https://image.tmdb.org/t/p/w780/second.jpg"            # a different image than the avatar
 assert t["professions"] == ["Actress", "Singer"]                               # producer done once: not listed
-assert t["costars"][0] == {"name": "Co Star", "tmdb_id": "9", "relation": "Co-star in Big Film, First Hit"}
+assert t["costars"] == [] and t["female"] is True     # co-stars are no longer collected (no extra TMDB calls)
 assert [m["poster_url"] for m in t["movies"]] == ["https://image.tmdb.org/t/p/w342/p1.jpg", "https://image.tmdb.org/t/p/w342/p2.jpg"]
 assert t["upcoming"][0]["poster_url"].endswith("/p3.jpg") and t["upcoming"][0]["release_date"] is None
 print("TMDB V2 OK")
@@ -70,24 +70,24 @@ assert f["faqs"][0] == {"question": "Who is Test Star?", "answer": "An Indian ac
 assert any(q["question"] == "When was Test Star born?" and "1987-03-03" in q["answer"] for q in f["faqs"])
 assert f["carrerTimeline"][0]["poster_url"].endswith("/p1.jpg") and f["carrerTimeline"][1]["poster_url"] is None
 assert f["upcomingprojects"][0]["poster_url"].endswith("/p3.jpg")
-assert f["popularname"] == "TS" and f["trending"] is False
+assert f["popularname"] is None and f["trending"] is False      # TMDB alternate names are not nicknames
 print("FIELDS V2 OK")
 
 # 3) whole run by IMDb id: returns tmdb_id, media, professions, related
 async def fake_wiki(client, name): return {"title": None, "url": None, "birthdate": None, "deathdate": None, "spouse": None}
-async def no_pages(client, title): return []
+async def no_pages(client, title, *a): return []
 async def fake_search(client, q): return [{"title": "Bio", "url": "https://news.example/test-star", "snippet": "s"}]
 async def fake_read(client, url, *a, **k): return "Test Star is an Indian actress and singer. " * 20
 async def fake_ai(client, prompt):
     assert "Test Star" in prompt
-    return dict(raw, professions=["singer", "Actress"])
+    return dict(raw, professions=["singer", "Actress"], familyDetails={"father": "Big Dad", "spouse": "Mr Star (m. 2015)"})
 c.wiki_facts, c.wiki_pages, c.wiki_award_rows = fake_wiki, no_pages, no_pages
 c.search, c.read_page, c.call_ai = fake_search, fake_read, fake_ai
 r = asyncio.run(c.write_profile("", "English", "", ("imdb", "nm1234567")))
 assert r["ok"] and r["report"]["name"] == "Test Star", r
 assert r["tmdb_id"] == "77" and r["media"]["avatar_url"].endswith("/main.jpg")
 assert r["professions"] == ["Actress", "Singer"], r["professions"]                     # no duplicates
-assert r["related"][0]["name"] == "Co Star"
+assert [x["relation"] for x in r["related"]] == ["Father: Big Dad", "Husband: Mr Star"], r["related"]
 print("RUN BY IMDB ID OK")
 
 # 4) unknown id -> clear error, no draft
@@ -113,4 +113,18 @@ print("META OK")
 assert c.build_fields({"bio_markdown": "leave empty: the biography is written in a later step"}, "X", "English",
                       {"title": None, "url": None, "birthdate": None, "deathdate": None, "spouse": None})[0]["Bio"] == ""
 print("BIO PLACEHOLDER OK")
+
+# 7) height in feet, nicknames, verified socials only
+for given, want in [("173 cm", "5'8\""), ("1.73 m", "5'8\""), ("5 ft 8 in", "5'8\""), ("5′ 8″", "5'8\""),
+                    ("5 feet 11 inches", "5'11\""), ("Height: 180cm", "5'11\""), ("tall", None), ("", None)]:
+    assert c.height_feet(given) == want, (given, c.height_feet(given))
+assert c.clean_nicknames(["Sallu, Bhaijaan; Salman Khan", "Sallu / Prem"], "Salman Khan") == "Sallu, Bhaijaan, Prem"
+notes = []
+socials = c.verified_socials([
+    {"platform": "Instagram", "username": "beingsalmankhan", "profileurl": "https://www.instagram.com/beingsalmankhan/", "official_source": "TMDB external IDs"},
+    {"platform": "Twitter", "username": "salmankhanfanclub", "profileurl": "https://x.com/salmankhanfanclub", "official_source": "Wikidata"},
+    {"platform": "Facebook", "username": "salman", "profileurl": "https://www.facebook.com/salman", "official_source": "news site"}], notes)
+assert [x["platform"] for x in socials] == ["Instagram"] and socials[0]["verified"] is True
+assert any("only accounts confirmed by TMDB or Wikidata" in n for n in notes)
+print("HEIGHT / NICKNAMES / SOCIALS OK")
 print("ALL CELEBRITY V2 TESTS OK")

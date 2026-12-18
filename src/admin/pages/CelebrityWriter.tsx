@@ -6,6 +6,7 @@ import {
   Box,
   Button,
   Checkbox,
+  Field,
   Flex,
   Loader,
   SingleSelect,
@@ -119,24 +120,29 @@ const CelebrityWriter = () => {
         <Box padding={6} background="neutral0" shadow="filterShadow" hasRadius>
           <form onSubmit={submit}>
             <Flex direction="column" alignItems="stretch" gap={4}>
-              <Textarea
-                label="Celebrities (one per line)"
+              <Field.Root name="Celebrities (one per line)">
+                <Field.Label>Celebrities (one per line)</Field.Label>
+                <Textarea
                 name="inputs"
                 placeholder={'Shraddha Kapoor\nnm1234567\n224513'}
                 value={inputs}
-                onChange={(e: any) => setInputs(e.target.value)}
-              />
-              <SingleSelect label="Profile language" value={language} onChange={(value: string) => setLanguage(value)}>
+                onChange={(e: any) => setInputs(e.target.value)}/>
+              </Field.Root>
+              <Field.Root name="lang">
+                <Field.Label>Profile language</Field.Label>
+                <SingleSelect value={language} onChange={(value: string | number) => setLanguage(String(value))}>
                 <SingleSelectOption value="English">English (en)</SingleSelectOption>
                 <SingleSelectOption value="Hindi">Hindi (hi)</SingleSelectOption>
               </SingleSelect>
-              <Textarea
-                label="Editor notes (optional)"
+              </Field.Root>
+              <Field.Root name="Editor notes (optional)">
+                <Field.Label>Editor notes (optional)</Field.Label>
+                <Textarea
                 name="instructions"
                 placeholder="e.g. focus on the Hindi cinema career"
                 value={instructions}
-                onChange={(e: any) => setInstructions(e.target.value)}
-              />
+                onChange={(e: any) => setInstructions(e.target.value)}/>
+              </Field.Root>
               <Checkbox checked={overwrite} onCheckedChange={(v: boolean) => setOverwrite(!!v)}>
                 Overwrite existing values (off: only empty fields of an existing profile are filled)
               </Checkbox>
@@ -168,11 +174,11 @@ const CelebrityWriter = () => {
                   </Flex>
                   {r.state === 'done' && (
                     <Box paddingTop={1}>
-                      <Typography variant="pi" textColor="neutral600" as="p">
+                      <Typography variant="pi" textColor="neutral600" tag="p">
                         Filled: {r.filled.join(', ') || 'nothing new'}
                       </Typography>
                       {r.notes.map((note) => (
-                        <Typography key={note} variant="pi" textColor="neutral600" as="p">
+                        <Typography key={note} variant="pi" textColor="neutral600" tag="p">
                           • {note}
                         </Typography>
                       ))}
@@ -185,7 +191,7 @@ const CelebrityWriter = () => {
         </Box>
 
         <Box marginTop={6} padding={6} background="neutral0" shadow="filterShadow" hasRadius>
-          <Typography variant="beta" as="h2">
+          <Typography variant="beta" tag="h2">
             Recent drafts
           </Typography>
           {loadError && <Typography textColor="danger600">{loadError}</Typography>}

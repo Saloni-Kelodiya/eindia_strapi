@@ -120,6 +120,12 @@ app = FastAPI(title="Strapi AI Article Writer")
 # Celebrity profiles (celebrity.py): POST /celebrity-profile-writer
 from celebrity import router as celebrity_router  # noqa: E402
 app.include_router(celebrity_router)
+# Movie awards (movie_awards.py): POST /movie-awards-writer
+from movie_awards import router as movie_awards_router  # noqa: E402
+app.include_router(movie_awards_router)
+# Movie automation (movie.py): POST /movie-writer
+from movie import router as movie_router  # noqa: E402
+app.include_router(movie_router)
 
 class WriterError(Exception):
     """An error with a message meant for the Strapi admin."""
@@ -2500,7 +2506,7 @@ def save_report(report: dict) -> None:
 
 # Code version = hash of the files that shape the writing. Strapi compares it with the files on disk and
 # replaces an old writer that is still running (so a code / rules update always takes effect).
-CODE_FILES = ["main.py", "rules.md", "brand.md", "celebrity.py"]
+CODE_FILES = ["main.py", "rules.md", "brand.md", "celebrity.py", "movie_awards.py", "movie.py"]
 
 
 def code_version() -> str:

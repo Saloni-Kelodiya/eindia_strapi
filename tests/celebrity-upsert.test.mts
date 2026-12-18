@@ -34,7 +34,7 @@ const result: any = {
   ok: true, tmdb_id: '77', notes: [], report: {},
   media: { avatar_url: 'https://image.tmdb.org/t/p/w500/a.jpg', bg_url: 'https://image.tmdb.org/t/p/w780/broken.jpg' },
   professions: ['Actress', 'Singer'],
-  related: [{ name: 'Co Star', tmdb_id: '9', relation: 'Co-star in Big Film' }, { name: 'Nobody', tmdb_id: '5', relation: 'x' }],
+  related: [{ name: 'Co Star', tmdb_id: '9', relation: 'Father: Co Star' }, { name: 'Nobody', tmdb_id: '5', relation: 'Brother: Nobody' }],
   fields: {
     name: 'Test Star', Slug: 'test-star', Bio: 'bio', Birthdate: '1987-03-03', tagline: 'Actress', language: 'en', trending: false,
     metadescription: 'meta', faqs: [{ question: 'Q?', answer: 'A.' }], popularname: 'TS',
@@ -58,7 +58,7 @@ assert.ok(typeof created.carrerTimeline[0].poster === 'number' && created.carrer
 assert.deepEqual(created.faqs, [{ question: 'Q?', answer: 'A.' }]);
 assert.equal(created.professions.length, 2);                                                // Actress found, Singer created
 assert.ok(db['api::profession.profession'].some((p) => p.profession_Field === 'Singer'));
-assert.deepEqual(created.relatedCelebrity, [{ celebrities_profiles: ['costar1'], relation: 'Co-star in Big Film' }]); // Nobody skipped
+assert.deepEqual(created.relatedCelebrity, [{ celebrities_profiles: ['costar1'], relation: 'Father: Co Star' }]); // Nobody skipped
 assert.ok(created.tag);
 assert.equal(db['api::tag.tag'].length, 1);
 
@@ -78,4 +78,16 @@ const ow = structuredClone(result); ow.fields.Bio = 'Overwritten bio'; ow.fields
 await upsertCelebrity(strapi, ow, true);
 const upd3 = writes.at(-1).data;
 assert.equal(upd3.Bio, 'Overwritten bio'); assert.ok(!('awards' in upd3));
+
+// 4) an older schema without faqs / metadescription: those keys are skipped with a note, the save works
+strapi.contentTypes = { 'api::celebrities-profile.celebrities-profile': { attributes: Object.fromEntries(
+  ['name','Slug','Bio','Avatar','Birthdate','tagline','popularname','profile_bg_poster','professions','familyDetails','personalLife',
+   'social_account','upcomingprojects','carrerTimeline','awards','relatedCelebrity','total_movies','total_awards','total_tvshows',
+   'total_webseries','language','trending','deathDate','tmdb_id','tag'].map((k) => [k, {}])) } };
+const old = structuredClone(result); old.tmdb_id = '88'; old.fields.name = 'Old Schema Star';
+const r4 = await upsertCelebrity(strapi, old);
+const saved = writes.at(-1).data;
+assert.ok(!('faqs' in saved) && !('metadescription' in saved) && saved.Bio === 'bio');
+assert.ok(r4.notes.some((n: string) => n.includes('skipped') && n.includes('faqs')));
+assert.ok(!r4.filled.includes('faqs'));
 console.log('ALL STRAPI UPSERT TESTS OK');

@@ -1,0 +1,195 @@
+"""Offline tests for movie.py (fake TMDB, Wikipedia, Wikidata, Serper, OpenAI). Run: python test_movie.py"""
+import asyncio
+import json
+from datetime import date
+
+import httpx
+
+import celebrity as cel
+import movie as m
+
+cel.TMDB_KEY = "fake"
+cel.OPENAI_API_KEY = "fake"
+cel.SERPER_API_KEY = "fake"
+cel.SERPAPI_KEYS = []
+cel.CELEBRITY_MODEL = "gpt-test-nano"
+m.ma.OMDB_KEY = ""
+TODAY = date.today()
+STATE = {"tmdb_down": False, "prompts": []}
+
+TMDB_MOVIE = {
+    "id": 555, "imdb_id": "tt7654321", "title": "Test Film", "original_title": "Test Film", "status": "Released",
+    "release_date": "2024-03-08", "runtime": 154, "overview": "A cop hunts a smuggler.", "tagline": "One shot.",
+    "budget": 0, "revenue": 0,
+    "genres": [{"name": "Action"}, {"name": "Thriller"}], "spoken_languages": [{"english_name": "Hindi"}],
+    "production_countries": [{"name": "India"}], "poster_path": "/p.jpg", "backdrop_path": "/b.jpg",
+    "credits": {"cast": [{"id": 9, "name": "Lead Star", "character": "Inspector Rao", "profile_path": "/l.jpg"},
+                         {"id": 10, "name": "Side Star", "character": "Smuggler"}],
+                "crew": [{"id": 20, "name": "Big Director", "job": "Director", "profile_path": "/d.jpg"},
+                         {"id": 21, "name": "Tune Maker", "job": "Original Music Composer"},
+                         {"id": 20, "name": "Big Director", "job": "Director"},
+                         {"id": 22, "name": "Grip Guy", "job": "Key Grip"}]},
+    "videos": {"results": [{"site": "YouTube", "type": "Teaser", "key": "tz"},
+                           {"site": "YouTube", "type": "Trailer", "key": "tr1", "official": True}]},
+    "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": "R"}]},
+                                  {"iso_3166_1": "IN", "release_dates": [{"certification": ""}, {"certification": "UA"}]}]},
+    "watch/providers": {"results": {"IN": {"link": "https://tmdb/watch", "flatrate": [{"provider_name": "Netflix"}],
+                                           "rent": [{"provider_name": "Apple TV"}, {"provider_name": "Unknown Box"}]}}},
+}
+WD_FILM = {"Q100": {"labels": {"en": {"value": "Test Film"}}, "sitelinks": {"enwiki": {"title": "Test Film (2024 film)"}},
+                    "claims": {
+    "P577": [{"mainsnak": {"datavalue": {"value": {"time": "+2024-03-08T00:00:00Z"}}}}],
+    "P2047": [{"mainsnak": {"datavalue": {"value": {"amount": "+154", "unit": "http://www.wikidata.org/entity/Q7727"}}}}],
+    "P136": [{"mainsnak": {"datavalue": {"value": {"id": "Q1"}}}}],
+    "P364": [{"mainsnak": {"datavalue": {"value": {"id": "Q2"}}}}],
+    "P495": [{"mainsnak": {"datavalue": {"value": {"id": "Q3"}}}}],
+    "P57": [{"mainsnak": {"datavalue": {"value": {"id": "Q4"}}}}],
+    "P161": [{"mainsnak": {"datavalue": {"value": {"id": "Q5"}}},
+              "qualifiers": {"P4633": [{"datavalue": {"value": {"text": "Inspector Rao"}}}]}}],
+    "P345": [{"mainsnak": {"datavalue": {"value": "tt7654321"}}}],
+    "P4947": [{"mainsnak": {"datavalue": {"value": "555"}}}],
+}}}
+WD_REFS = {"Q1": {"labels": {"en": {"value": "action film"}}}, "Q2": {"labels": {"en": {"value": "Hindi"}}},
+           "Q3": {"labels": {"en": {"value": "India"}}},
+           "Q4": {"labels": {"en": {"value": "Big Director"}}, "claims": {}},
+           "Q5": {"labels": {"en": {"value": "Lead Star"}}, "claims": {
+               "P4985": [{"mainsnak": {"datavalue": {"value": "9"}}}],
+               "P18": [{"mainsnak": {"datavalue": {"value": "Lead Star.jpg"}}}]}}}
+WIKI_TEXT = ("Test Film is a 2024 Indian Hindi-language action thriller film directed by Big Director. "
+             "It was made on a budget of ₹80 crore. The film grossed ₹310 crore worldwide, including ₹250 crore in India.")
+
+
+def handler(request: httpx.Request) -> httpx.Response:
+    u = request.url
+    host, p, q = u.host, u.path, dict(u.params)
+    J = lambda o, s=200: httpx.Response(s, json=o)  # noqa: E731
+    if host == "api.themoviedb.org":
+        if STATE["tmdb_down"]:
+            raise httpx.ConnectError("blocked")
+        if p == "/3/search/movie":
+            return J({"results": [{"id": 555, "title": "Test Film", "release_date": "2024-03-08", "popularity": 50},
+                                  {"id": 556, "title": "Test Film", "release_date": "1990-01-01", "popularity": 2}]})
+        if p == "/3/find/tt7654321":
+            return J({"movie_results": [{"id": 555}]})
+        if p == "/3/movie/555":
+            return J(TMDB_MOVIE)
+        return J({}, 404)
+    if host == "en.wikipedia.org":
+        if q.get("list") == "search":
+            return J({"query": {"search": [{"title": "Test Film (2024 film)"}]}})
+        if q.get("action") == "parse":
+            return J({"parse": {"wikitext": "{{Infobox film\n| name = Test Film\n| budget = ₹80 crore\n| gross = ₹310 crore\n}}\nlead"}})
+        if "extracts" in q.get("prop", ""):
+            return J({"query": {"pages": [{"title": "Test Film (2024 film)", "extract": WIKI_TEXT,
+                                           "thumbnail": {"source": "https://upload.wikimedia.org/wikipedia/en/p.jpg"}}]}})
+    if host == "www.wikidata.org":
+        if q.get("list") == "search":
+            return J({"query": {"search": [] if "tt0000001" in q.get("srsearch", "") else [{"title": "Q100"}]}})
+        if q.get("action") == "wbgetentities":
+            if q.get("sites") == "enwiki":
+                return J({"entities": {"Q100": {}}})
+            ids = q.get("ids", "").split("|")
+            return J({"entities": {i: (WD_FILM | WD_REFS).get(i, {}) for i in ids}})
+    if host == "google.serper.dev":
+        return J({"organic": [{"title": "Box office", "link": "https://boxoffice.example.com/test-film", "snippet": ""},
+                              {"title": "yt", "link": "https://www.youtube.com/watch?v=1", "snippet": ""}]})
+    if host == "boxoffice.example.com":
+        return httpx.Response(200, headers={"content-type": "text/html"},
+                              text="<html><body><p>Test Film is declared a Superhit. Opening day ₹20 crore. "
+                                   "Streaming on Amazon Prime Video from 3 May.</p></body></html>")
+    if host == "api.openai.com":
+        if p == "/v1/models":
+            return J({"data": [{"id": "gpt-test-nano"}]})
+        prompt = json.loads(request.content)["messages"][1]["content"]
+        STATE["prompts"].append(prompt)
+        if prompt.startswith("Film:"):
+            out = {"releaseDate": "", "duration": "", "country": "", "certification": "UA", "genres": [], "languages": [],
+                   "cast": [], "crew": [], "ott": [{"platform": "Amazon Prime Video"}, {"platform": "Fake TV"}],
+                   "boxOffice": {"budget": "₹80 crore", "opening": "₹20 crore", "domestic": "₹250 crore",
+                                 "worldwideCollection": "₹310 crore", "verdict": "Superhit",
+                                 "description": "Grossed ₹310 crore worldwide."}}
+        else:
+            out = {"description": "Test Film is a 2024 Hindi action thriller.\n\n## Plot\nA cop hunts a smuggler.",
+                   "metadescription": "A 2024 Hindi action thriller directed by Big Director, starring Lead Star as a cop chasing a smuggler across Mumbai.",
+                   "faqs": [{"question": "When was Test Film released?", "answer": "On 8 March 2024."}, {"question": "", "answer": "x"}]}
+        return J({"choices": [{"message": {"content": json.dumps(out)}}]})
+    return httpx.Response(404)
+
+
+_Real = httpx.AsyncClient
+m.httpx.AsyncClient = lambda **kw: _Real(transport=httpx.MockTransport(handler), **kw)
+
+# ---- helpers
+assert m.parse_movie_ident("Don (2006)") == ("name", "Don", 2006)
+assert m.parse_movie_ident("https://www.imdb.com/title/tt0461936/") == ("imdb", "tt0461936", None)
+assert m.parse_movie_ident("https://www.themoviedb.org/movie/20453-3-idiots") == ("tmdb", "20453", None)
+assert m.parse_movie_ident("3 Idiots") == ("name", "3 Idiots", None)
+assert m.platform_of("Netflix Basic with Ads") == "Netflix" and m.platform_of("Disney+ Hotstar") == "JioHotstar"
+assert m.platform_of("Unknown Box") is None
+assert m.verdict_of("Super Hit") == "Superhit" and m.verdict_of("decent") is None
+assert m.release_type("2999-01-01", "Released", TODAY) == "upcoming" and m.release_type("2001-01-01", None, TODAY) == "released"
+assert m.release_type(None, "Post Production", TODAY) == "upcoming"
+assert m.meta_ok("A thriller.", "Test Film").startswith("Test Film:")
+assert len(m.meta_ok("Test Film " + "word " * 60, "Test Film")) <= 160
+print("HELPERS OK")
+
+# ---- 1) TMDB path
+r = asyncio.run(m.write_movie("Test Film", "en", "", with_awards=False))
+assert r["ok"], r
+f = r["fields"]
+assert r["tmdb_id"] == "555" and r["imdb_id"] == "tt7654321"
+assert f["title"] == "Test Film" and f["releaseDate"] == "2024-03-08" and f["releaseType"] == "released"
+assert f["duration"] == "154 min" and f["country"] == "India" and f["trailer_id"] == "tr1"
+assert r["age_rating"] == "UA"                                    # India certificate, not the US "R"
+assert r["genres"] == ["Action", "Thriller"] and r["languages"] == ["Hindi"] and r["release_year"] == "2024"
+assert [c["actor_name"] for c in r["cast"]] == ["Lead Star", "Side Star"] and r["cast"][0]["photo_url"].endswith("/l.jpg")
+assert [(c["name"], c["role"]) for c in r["crew"]] == [("Big Director", "Director"), ("Tune Maker", "Music Director")]
+assert f["where_to_watch"] == [{"platform": "Netflix", "watch_status": "subscription", "url": "https://tmdb/watch"},
+                               {"platform": "Apple TV+", "watch_status": "rent", "url": "https://tmdb/watch"}]
+assert f["boxOffice"] == [{"budget": "₹80 crore", "opening": "₹20 crore", "domestic": "₹250 crore",
+                           "worldwideCollection": "₹310 crore", "verdict": "Superhit", "description": "Grossed ₹310 crore worldwide."}], f["boxOffice"]
+assert r["media"]["poster_url"].endswith("w780/p.jpg") and r["media"]["backdrop_url"].endswith("w1280/b.jpg")
+assert f["description"].startswith("Test Film is") and f["metadescription"].startswith("Test Film")
+assert f["faqs"] == [{"question": "When was Test Film released?", "answer": "On 8 March 2024."}]
+assert any("several films have this title" in n for n in r["notes"]), r["notes"]
+assert r["report"]["searches"] <= 2 and r["report"]["source"] == "TMDB"
+facts_prompt = next(p for p in STATE["prompts"] if p.startswith("Film:"))
+assert "₹310 crore" in facts_prompt and "Superhit" in facts_prompt          # sources reached the AI
+print("TMDB PATH OK")
+
+# ---- 2) TMDB blocked: Wikidata + Wikipedia
+STATE["tmdb_down"] = True
+r = asyncio.run(m.write_movie("tt7654321", "hi", "", with_awards=False))
+assert r["ok"], r
+f = r["fields"]
+assert r["report"]["source"] == "Wikidata" and r["tmdb_id"] == "555" and r["imdb_id"] == "tt7654321"
+assert f["title"] == "Test Film" and f["releaseDate"] == "2024-03-08" and f["duration"] == "154 min"
+assert r["genres"] == ["Action"] and r["languages"] == ["Hindi"] and f["country"] == "India"
+assert r["cast"] == [{"actor_name": "Lead Star", "characterName": "Inspector Rao", "tmdb_id": "9",
+                      "photo_url": "https://commons.wikimedia.org/wiki/Special:FilePath/Lead_Star.jpg?width=300"}]
+assert r["crew"][0]["name"] == "Big Director" and r["crew"][0]["role"] == "Director"
+assert r["media"]["poster_url"] == "https://upload.wikimedia.org/wikipedia/en/p.jpg"   # Wikipedia poster
+assert f["where_to_watch"] == [{"platform": "Amazon Prime Video", "watch_status": "subscription"}]  # "Fake TV" dropped
+assert f["boxOffice"][0]["verdict"] == "Superhit" and f["language"] == "hi"
+assert any("TMDB not reachable" in n for n in r["notes"]) and any("Wikidata" in n for n in r["notes"])
+assert "Hindi (Devanagari script)" in STATE["prompts"][-1]
+print("WIKIDATA FALLBACK OK")
+
+# ---- 3) awards are added from movie_awards.find_awards
+async def fake_awards(title, year, tmdb_id, existing, instructions=""):
+    assert title == "Test Film" and year == 2024
+    return {"award": [{"title": "Filmfare Awards", "category": "Best Film", "name": "Test Film", "year": 2025,
+                       "awardStatus": "Won", "iconType": "gold"}], "notes": ["Sources: Wikipedia (1 table rows)"], "report": {}}
+m.ma.find_awards = fake_awards
+STATE["tmdb_down"] = False
+r = asyncio.run(m.write_movie("Test Film (2024)", "en"))
+assert r["fields"]["award"][0]["category"] == "Best Film" and any(n.startswith("Awards:") for n in r["notes"])
+print("AWARDS OK")
+
+# ---- 4) unknown film
+STATE["tmdb_down"] = True
+_old = handler
+r = asyncio.run(m.write_movie("tt0000001", "en", with_awards=False))
+assert r["ok"] is False and "not found" in r["error"]
+print("NOT FOUND OK")
+print("ALL MOVIE TESTS OK")
