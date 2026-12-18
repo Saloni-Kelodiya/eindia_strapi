@@ -99,7 +99,7 @@ assert r.status_code == 400
 r = tc.post("/celebrity-profile-writer", json={"name": "Shah Rukh Khan", "language": "Hindi"}, headers={"x-ai-writer-secret": "s3cret"})
 body = r.json()
 assert r.status_code == 200 and body["ok"], body
-assert body["fields"]["Slug"] == "shah-rukh-khan"
+assert body["fields"]["Slug"] == "shah-rukh-khan-hindi"      # Hindi profile = separate entry
 assert len(searches) == 4, len(searches)                   # 4 searches max
 assert "FOCUSED PASS" in calls[1]                         # one focused pass for awards and upcoming
 assert "Write the public profile text" in calls[2] and "1000 to 1500 words" in calls[2]   # content pass: long bio, FAQs, meta

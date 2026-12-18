@@ -1257,7 +1257,8 @@ def build_fields(raw: dict, name: str, language: str, wiki: dict, source_urls: s
     total_awards = sum(1 for a in awards if a["won"])  # nominations are not counted
     fields = {
         "name": _clean(raw.get("name"), 150) or name,
-        "Slug": _slug(name),
+        # Hindi profile = separate entry, Slug "<english-name>-hindi"
+        "Slug": _slug(name) + ("-hindi" if language.strip().lower() in {"hindi", "hi"} else ""),
         "Bio": bio,
         "Birthdate": birth,
         "deathDate": wiki.get("deathdate"),

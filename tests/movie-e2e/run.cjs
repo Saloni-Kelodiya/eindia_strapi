@@ -7,12 +7,14 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const app = await createStrapi(await compileStrapi()).load();
   const { generateMovieDraft } = require(process.cwd() + '/dist/src/api/movie/services/ai-movie.js');
   const docs = strapi.documents('api::movie.movie');
-  await strapi.documents('api::celebrities-profile.celebrities-profile').create({ data: { name: 'Lead Star', tmdb_id: '9' } }).catch((e) => console.log('celeb create', e.message));
-  const POP = { poster: true, backdrop: true, genres: true, languages: true, release_year: true, age_rating: true, cast: { populate: ['photo', 'celebrities_profile'] }, crewMembers: { populate: ['photo'] }, boxOffice: true, where_to_watch: true, award: true, celebrities_profiles: true };
-  const show = (m) => JSON.stringify({ title: m.title, slug: m.slug, tmdb: m.tmdb_id, date: m.releaseDate, type: m.releaseType, dur: m.duration, desc: (m.description||'').slice(0, 30), poster: !!m.poster, backdrop: !!m.backdrop,
+  const C = strapi.documents('api::celebrities-profile.celebrities-profile');
+  await C.create({ data: { name: 'Lead Star', Slug: 'lead-star', tmdb_id: '9', language: 'en' } });
+  await C.create({ data: { name: 'लीड स्टार जी', Slug: 'lead-star-hindi', tmdb_id: '9', language: 'hi' } });   // Hindi profile
+  const POP = { rating: true, poster: true, backdrop: true, genres: true, languages: true, release_year: true, age_rating: true, cast: { populate: ['photo', 'celebrities_profile'] }, crewMembers: { populate: ['photo'] }, boxOffice: true, where_to_watch: true, award: true, celebrities_profiles: true };
+  const show = (m) => JSON.stringify({ lang: m.language, rating: m.rating?.title, title: m.title, slug: m.slug, tmdb: m.tmdb_id, date: m.releaseDate, type: m.releaseType, dur: m.duration, desc: (m.description||'').slice(0, 30), poster: !!m.poster, backdrop: !!m.backdrop,
     genres: m.genres?.map((g) => g.name), langs: m.languages?.map((l) => l.language), year: m.release_year?.title, age: m.age_rating?.title,
     cast: m.cast?.map((c) => [c.actor_name, c.characterName, !!c.photo, c.celebrities_profile?.name || null]), crew: m.crewMembers?.map((c) => [c.name, c.role, c.photo?.length || 0]),
-    box: m.boxOffice, ott: m.where_to_watch?.map((w) => w.platform), award: m.award?.length, celebs: m.celebrities_profiles?.map((c) => c.name) });
+    awardT: m.award?.map((a) => [a.title, a.category, a.name]), box: m.boxOffice, ott: m.where_to_watch?.map((w) => w.platform), award: m.award?.length, celebs: m.celebrities_profiles?.map((c) => c.name) });
   const r1 = await generateMovieDraft(strapi, { name: 'Test Film', overwrite: false });
   console.log('1', r1.action, 'filled=', r1.filled.join(','), '\n  notes=', r1.notes.join(' | '));
   console.log('  saved', show(await docs.findOne({ documentId: r1.documentId, populate: POP })));
@@ -34,5 +36,11 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   await wait(6000);
   const m5 = await docs.findOne({ documentId: c.documentId, populate: POP });
   console.log('5 lifecycle run: writer got', JSON.stringify(global.__writerCalls.at(-1)), '\n  saved', show(m5));
+  // 6) Hindi movie: a separate entry, Hindi names, linked to the "-hindi" profile
+  const r6 = await generateMovieDraft(strapi, { name: 'Test Film', language: 'hi' });
+  const m6 = await docs.findOne({ documentId: r6.documentId, populate: POP });
+  console.log('6 hindi', r6.action, 'separate entry =', r6.documentId !== r1.documentId, '\n  saved', show(m6));
+  const r7 = await generateMovieDraft(strapi, { name: 'Test Film', language: 'hi' });
+  console.log('7 hindi re-run finds the Hindi entry =', r7.documentId === r6.documentId, r7.action);
   await app.destroy(); process.exit(0);
 })().catch((e) => { console.error('FATAL', e.message, JSON.stringify(e.details || '')); process.exit(1); });

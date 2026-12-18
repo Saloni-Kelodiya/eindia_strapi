@@ -3,24 +3,29 @@
 //
 // Rules
 // - Input: a title ("Title" or "Title (2024)"), an IMDb ID (tt…) or a TMDB movie ID / link.
-// - Upsert: the existing movie is found by tmdb_id, else by title + release year. On update only EMPTY
+// - Upsert: the existing movie is found by tmdb_id, else by title + release year, ALWAYS within the same
+//   language (the Hindi and the English entry of a film are separate movies). On update only EMPTY
 //   fields are filled, unless "overwrite" is on. A non-empty field is never replaced by an empty value.
+// - Hindi movie: new slug gets "-hindi"; cast is linked to the Hindi celebrity profile (Slug "<name>-hindi")
+//   and cast / crew / award names are in Hindi (the profile's name, else the writer's Hindi form).
+// - rating = the IMDb rating (OMDb), as a Rating record with that title, e.g. "8.1".
 // - Media: poster, backdrop, 10 cast photos and 5 crew photos are uploaded to the Media Library.
-// - Lookup records it may find or create (published): genre, language, release-year, age-rating.
+// - Lookup records it may find or create (published): genre, language, release-year, age-rating, rating.
 // - Cast is linked to celebrity profiles that ALREADY exist (by tmdb_id, else exact name). Never created.
-// - NEVER touched: category, rating, articles, movie_reviews, video, similarMovies, author, poll, trending.
+// - NEVER touched: category, articles, movie_reviews, video, similarMovies, author, poll, trending.
 // - Only keys that exist in this Strapi's schema (and its components) are written.
 
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { DEVANAGARI, findCelebrityProfile, inLanguage } from '../../../utils/celebrity-lookup';
 
 const UID = 'api::movie.movie';
-const CELEB = 'api::celebrities-profile.celebrities-profile';
 const GENRE = 'api::genre.genre';
 const LANGUAGE = 'api::language.language';
 const YEAR = 'api::release-year.release-year';
 const AGE = 'api::age-rating.age-rating';
+const RATING = 'api::rating.rating';
 const MAX_CAST_PHOTOS = 10;
 const MAX_CREW_PHOTOS = 5;
 
@@ -60,8 +65,9 @@ type WriterResult = {
   languages?: string[];
   release_year?: string | null;
   age_rating?: string | null;
-  cast?: (Person & { actor_name: string; characterName?: string })[];
-  crew?: (Person & { name: string; role: string })[];
+  imdb_rating?: string | null;
+  cast?: (Person & { actor_name: string; actor_name_en?: string; characterName?: string })[];
+  crew?: (Person & { name: string; name_en?: string; role: string })[];
   notes: string[];
   report: any;
 };
@@ -173,10 +179,8 @@ const findOrCreate = async (strapi: any, uid: string, field: string, value: stri
   return doc.documentId as string;
 };
 
-const findCelebrity = async (strapi: any, p: { tmdb_id?: string; name: string }) =>
-  (p.tmdb_id && (await strapi.documents(CELEB).findFirst({ filters: { tmdb_id: p.tmdb_id }, fields: ['name'] }))) ||
-  (await strapi.documents(CELEB).findFirst({ filters: { name: { $eqi: p.name } }, fields: ['name'] })) ||
-  null;
+const findCelebrity = (strapi: any, p: { tmdb_id?: string; name: string; name_en?: string }, lang: string) =>
+  findCelebrityProfile(strapi, p, lang);
 
 const uniqueSlug = async (strapi: any, base: string, year: string | null | undefined, selfId?: string) => {
   const taken = async (slug: string) => {
@@ -231,7 +235,7 @@ export const fitSchema = (strapi: any, data: any, notes: string[]) => {
 // ---- upsert ------------------------------------------------------------------
 
 const BASE_POPULATE = {
-  poster: true, backdrop: true, genres: true, languages: true, release_year: true, age_rating: true,
+  poster: true, backdrop: true, genres: true, languages: true, release_year: true, age_rating: true, rating: true,
   cast: true, crewMembers: true, boxOffice: true, where_to_watch: true, award: true, celebrities_profiles: true,
 };
 const DATA_FIELDS = ['releaseDate', 'releaseType', 'duration', 'country', 'trailer_id', 'description',
@@ -243,18 +247,19 @@ const hasAttr = (strapi: any, key: string) => {
 };
 
 const findExisting = async (strapi: any, result: WriterResult, documentId?: string) => {
+  const scope = inLanguage(result.fields?.language === 'hi' ? 'hi' : 'en');
   const docs = strapi.documents(UID);
   // faqs exist only in some copies of the schema: populate them when present, so editor FAQs are seen and kept.
   const POPULATE = hasAttr(strapi, 'faqs') ? { ...BASE_POPULATE, faqs: true } : BASE_POPULATE;
   if (documentId) return docs.findOne({ documentId, status: 'draft', populate: POPULATE });
   if (result.tmdb_id) {
-    const hit = await docs.findFirst({ filters: { tmdb_id: String(result.tmdb_id) }, status: 'draft', populate: POPULATE });
+    const hit = await docs.findFirst({ filters: { $and: [{ tmdb_id: String(result.tmdb_id) }, scope] }, status: 'draft', populate: POPULATE });
     if (hit) return hit;
   }
   const title = result.fields?.title;
   if (!title) return null;
   const year = String(result.release_year || result.fields?.releaseDate || '').slice(0, 4);
-  const same = await docs.findMany({ filters: { title: { $eqi: title } }, status: 'draft', populate: POPULATE, limit: 10 });
+  const same = await docs.findMany({ filters: { $and: [{ title: { $eqi: title } }, scope] }, status: 'draft', populate: POPULATE, limit: 10 });
   // Same title, same year (or no date yet). A remake with another year is a different movie.
   return same.find((m: any) => !m.releaseDate || !year || String(m.releaseDate).startsWith(year)) || null;
 };
@@ -285,7 +290,11 @@ export const upsertMovie = async (strapi: any, result: WriterResult, opts: { ove
   if (result.tmdb_id && (isNew || isEmpty(existing?.tmdb_id))) data.tmdb_id = String(result.tmdb_id);
   if (result.imdb_id && hasAttr(strapi, 'imdb_id') && (isNew || isEmpty(existing?.imdb_id))) data.imdb_id = String(result.imdb_id);
   const year = result.release_year || String(f.releaseDate || '').slice(0, 4) || null;
-  if (isNew || isEmpty(existing?.slug)) data.slug = await uniqueSlug(strapi, slugOf(f.title || existing?.title || ''), year, existing?.documentId);
+  const lang = f.language === 'hi' ? 'hi' : 'en';
+  if (isNew || isEmpty(existing?.slug)) {
+    const baseSlug = slugOf(f.title || existing?.title || '') + (lang === 'hi' ? '-hindi' : '');
+    data.slug = await uniqueSlug(strapi, baseSlug, year, existing?.documentId);
+  }
 
   const base = data.slug || existing?.slug || slugOf(f.title || '');
 
@@ -313,13 +322,14 @@ export const upsertMovie = async (strapi: any, result: WriterResult, opts: { ove
   }
   if (year && want('release_year')) { data.release_year = await findOrCreate(strapi, YEAR, 'title', year, created); filled.push('release_year'); }
   if (result.age_rating && want('age_rating')) { data.age_rating = await findOrCreate(strapi, AGE, 'title', result.age_rating, created); filled.push('age_rating'); }
+  if (result.imdb_rating && want('rating')) { data.rating = await findOrCreate(strapi, RATING, 'title', result.imdb_rating, created); filled.push('rating'); }
 
   // Cast and crew, with photos and links to existing celebrity profiles.
   const linked: string[] = [];
   let unlinked = 0;
   if ((result.cast || []).length && want('cast')) {
     const people = result.cast || [];
-    const jobs = people.map((p, i) => ({ i, url: p.photo_url || '', name: `${base}-cast-${slugOf(p.actor_name)}` }))
+    const jobs = people.map((p, i) => ({ i, url: p.photo_url || '', name: `${base}-cast-${slugOf(p.actor_name_en || p.actor_name)}` }))
       .filter((j) => j.url).slice(0, MAX_CAST_PHOTOS);
     const ids = await uploadMany(strapi, jobs, notes);
     const photos: Record<number, number> = {};
@@ -329,8 +339,12 @@ export const upsertMovie = async (strapi: any, result: WriterResult, opts: { ove
       const p = people[i];
       const row: any = { actor_name: p.actor_name, characterName: p.characterName || null };
       if (photos[i]) row.photo = photos[i];
-      const hit = await findCelebrity(strapi, { tmdb_id: p.tmdb_id, name: p.actor_name });
-      if (hit) { row.celebrities_profile = hit.documentId; if (i < 15) linked.push(hit.documentId); } else unlinked++;
+      const hit = await findCelebrity(strapi, { tmdb_id: p.tmdb_id, name: p.actor_name, name_en: p.actor_name_en }, lang);
+      if (hit) {
+        row.celebrities_profile = hit.documentId;
+        if (lang === 'hi' && DEVANAGARI.test(hit.name || '')) row.actor_name = hit.name; // same spelling as the profile
+        if (i < 15) linked.push(hit.documentId);
+      } else unlinked++;
       rows.push(row);
     }
     data.cast = rows;
@@ -338,14 +352,18 @@ export const upsertMovie = async (strapi: any, result: WriterResult, opts: { ove
   }
   if ((result.crew || []).length && want('crewMembers')) {
     const people = result.crew || [];
-    const jobs = people.map((p, i) => ({ i, url: p.photo_url || '', name: `${base}-crew-${slugOf(p.name)}` }))
+    const jobs = people.map((p, i) => ({ i, url: p.photo_url || '', name: `${base}-crew-${slugOf(p.name_en || p.name)}` }))
       .filter((j) => j.url).slice(0, MAX_CREW_PHOTOS);
     const ids = await uploadMany(strapi, jobs, notes);
     const rows: any[] = people.map((p) => ({ name: p.name, role: p.role }));
     jobs.forEach((j, k) => { if (ids[k]) rows[j.i].photo = [ids[k]]; });
-    for (const p of people.filter((x) => x.role === 'Director')) {
-      const hit = await findCelebrity(strapi, { tmdb_id: p.tmdb_id, name: p.name });
-      if (hit) linked.push(hit.documentId);
+    for (let i = 0; i < people.length; i++) {
+      const p = people[i];
+      if (p.role !== 'Director' && i >= 5) continue;
+      const hit = await findCelebrity(strapi, { tmdb_id: p.tmdb_id, name: p.name, name_en: p.name_en }, lang);
+      if (!hit) continue;
+      if (lang === 'hi' && DEVANAGARI.test(hit.name || '')) rows[i].name = hit.name;
+      if (p.role === 'Director') linked.push(hit.documentId);
     }
     data.crewMembers = rows;
     filled.push('crewMembers');
@@ -354,7 +372,7 @@ export const upsertMovie = async (strapi: any, result: WriterResult, opts: { ove
     data.celebrities_profiles = [...new Set(linked)];
     filled.push('celebrities_profiles');
   }
-  if (unlinked) notes.push(`CHECK ${unlinked} cast members have no celebrity profile yet (saved by name only).`);
+  if (unlinked) notes.push(`CHECK ${unlinked} cast members have no ${lang === 'hi' ? 'Hindi ' : ''}celebrity profile yet (saved by name only).`);
   if (created.length) notes.push(`Created: ${created.join(', ')}`);
 
   fitSchema(strapi, data, notes);
