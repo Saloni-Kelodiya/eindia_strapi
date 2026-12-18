@@ -25,6 +25,7 @@ const result = (name) => ({
 // Hindi run: what movie.py returns for a Hindi movie (names in Hindi, English kept for the profile lookup)
 const hindi = (r) => {
   r.fields.language = 'hi';
+  r.fields.title_en = r.fields.title; r.fields.title = 'टेस्ट फ़िल्म';
   r.fields.award = [{ ...r.fields.award[0], title: 'फिल्मफेयर अवॉर्ड्स', category: 'सर्वश्रेष्ठ फिल्म', name: 'टेस्ट फिल्म' }];
   r.cast = r.cast.map((c) => ({ ...c, actor_name_en: c.actor_name, actor_name: c.actor_name === 'Lead Star' ? 'लीड स्टार' : 'साइड स्टार' }));
   r.crew = r.crew.map((c) => ({ ...c, name_en: c.name, name: 'बिग डायरेक्टर' }));

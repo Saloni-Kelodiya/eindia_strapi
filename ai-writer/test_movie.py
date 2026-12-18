@@ -33,10 +33,12 @@ TMDB_MOVIE = {
                            {"site": "YouTube", "type": "Trailer", "key": "tr1", "official": True}]},
     "release_dates": {"results": [{"iso_3166_1": "US", "release_dates": [{"certification": "R"}]},
                                   {"iso_3166_1": "IN", "release_dates": [{"certification": ""}, {"certification": "UA"}]}]},
+    "translations": {"translations": [{"iso_639_1": "en", "data": {"title": ""}},
+                                      {"iso_639_1": "hi", "data": {"title": "टेस्ट फ़िल्म"}}]},
     "watch/providers": {"results": {"IN": {"link": "https://tmdb/watch", "flatrate": [{"provider_name": "Netflix"}],
                                            "rent": [{"provider_name": "Apple TV"}, {"provider_name": "Unknown Box"}]}}},
 }
-WD_FILM = {"Q100": {"labels": {"en": {"value": "Test Film"}}, "sitelinks": {"enwiki": {"title": "Test Film (2024 film)"}},
+WD_FILM = {"Q100": {"labels": {"en": {"value": "Test Film"}, "hi": {"value": "टेस्ट फ़िल्म (विकि)"}}, "sitelinks": {"enwiki": {"title": "Test Film (2024 film)"}},
                     "claims": {
     "P577": [{"mainsnak": {"datavalue": {"value": {"time": "+2024-03-08T00:00:00Z"}}}}],
     "P2047": [{"mainsnak": {"datavalue": {"value": {"amount": "+154", "unit": "http://www.wikidata.org/entity/Q7727"}}}}],
@@ -172,7 +174,8 @@ r = asyncio.run(m.write_movie("tt7654321", "hi", "", with_awards=False))
 assert r["ok"], r
 f = r["fields"]
 assert r["report"]["source"] == "Wikidata" and r["tmdb_id"] == "555" and r["imdb_id"] == "tt7654321"
-assert f["title"] == "Test Film" and f["releaseDate"] == "2024-03-08" and f["duration"] == "154 min"
+assert f["title"] == "टेस्ट फ़िल्म (विकि)" and f["title_en"] == "Test Film"      # Hindi movie: Wikidata Hindi label
+assert f["releaseDate"] == "2024-03-08" and f["duration"] == "154 min"
 assert r["genres"] == ["Action"] and r["languages"] == ["Hindi"] and f["country"] == "India"
 assert r["cast"] == [{"actor_name": "लीड स्टार", "characterName": "इंस्पेक्टर राव", "tmdb_id": "9",       # Hindi movie
                       "photo_url": "https://commons.wikimedia.org/wiki/Special:FilePath/Lead_Star.jpg?width=300",
@@ -213,11 +216,27 @@ assert c[0]["actor_name"] == "लीड स्टार" and c[0]["actor_name_en
 assert r["crew"][0] == {**r["crew"][0], "name": "बिग डायरेक्टर", "name_en": "Big Director"}
 assert r["crew"][1]["name"] == "Tune Maker" and any("left in English" in n and "Tune Maker" in n for n in r["notes"])  # no Hindi form: kept
 a = r["fields"]["award"][0]
-assert (a["title"], a["category"], a["name"]) == ("फिल्मफेयर अवॉर्ड्स", "सर्वश्रेष्ठ फिल्म", "टेस्ट फिल्म")
+assert (a["title"], a["category"], a["name"]) == ("फिल्मफेयर अवॉर्ड्स", "सर्वश्रेष्ठ फिल्म", "टेस्ट फ़िल्म")  # film = same Hindi title as the movie
 r_en = asyncio.run(m.write_movie("Test Film (2024)", "en"))
 assert r_en["cast"][0]["actor_name"] == "Lead Star" and "actor_name_en" not in r_en["cast"][0]  # English: unchanged
 m.ma.OMDB_KEY = ""
 r = asyncio.run(m.write_movie("Test Film (2024)", "en", with_awards=False))
 assert r["imdb_rating"] is None and any("OMDB_API_KEY" in n for n in r["notes"])
+# Hindi title: TMDB's Hindi translation; English title kept for the slug
+r = asyncio.run(m.write_movie("Test Film (2024)", "hi", with_awards=False))
+assert r["fields"]["title"] == "टेस्ट फ़िल्म" and r["fields"]["title_en"] == "Test Film"
+assert r["fields"]["metadescription"].startswith("टेस्ट फ़िल्म")
+assert any('Write the movie page text for "टेस्ट फ़िल्म"' in p for p in STATE["prompts"][-3:])
+r = asyncio.run(m.write_movie("Test Film (2024)", "en", with_awards=False))
+assert r["fields"]["title"] == "Test Film"                                 # English movie: unchanged
+# TMDB down: Wikidata Hindi label
+STATE["tmdb_down"] = True
+r = asyncio.run(m.write_movie("tt7654321", "hi", with_awards=False))
+assert r["fields"]["title"] == "टेस्ट फ़िल्म (विकि)" and r["fields"]["title_en"] == "Test Film"
+# no Hindi title anywhere: AI transliteration, with a CHECK note
+STATE["tmdb_down"] = False
+TMDB_MOVIE["translations"] = {"translations": []}
+r = asyncio.run(m.write_movie("Test Film (2024)", "hi", with_awards=False))
+assert r["fields"]["title"] == "टेस्ट फिल्म" and any("written by AI" in n for n in r["notes"]), r["fields"]["title"]
 print("IMDB RATING + HINDI NAMES OK")
 print("ALL MOVIE TESTS OK")

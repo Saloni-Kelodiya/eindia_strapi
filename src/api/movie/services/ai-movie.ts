@@ -246,6 +246,11 @@ const hasAttr = (strapi: any, key: string) => {
   return attributes ? key in attributes : true;
 };
 
+/** "ramayan" (English movie) / "ramayan-hindi" (Hindi movie), always from the ENGLISH title. */
+export const movieSlug = (englishTitle: string, lang: string) => {
+  return slugOf(englishTitle) + (lang === 'hi' ? '-hindi' : '');
+};
+
 const findExisting = async (strapi: any, result: WriterResult, documentId?: string) => {
   const scope = inLanguage(result.fields?.language === 'hi' ? 'hi' : 'en');
   const docs = strapi.documents(UID);
@@ -257,9 +262,19 @@ const findExisting = async (strapi: any, result: WriterResult, documentId?: stri
     if (hit) return hit;
   }
   const title = result.fields?.title;
+  const titleEn = result.fields?.title_en || title;
   if (!title) return null;
   const year = String(result.release_year || result.fields?.releaseDate || '').slice(0, 4);
-  const same = await docs.findMany({ filters: { $and: [{ title: { $eqi: title } }, scope] }, status: 'draft', populate: POPULATE, limit: 10 });
+  // Slug from the English title: "ramayan" / "ramayan-hindi" (or with the year, when that one was taken).
+  const lang = result.fields?.language === 'hi' ? 'hi' : 'en';
+  const base = movieSlug(titleEn, lang);
+  for (const slug of [base, year ? `${base}-${year}` : ''].filter(Boolean)) {
+    const hit = await docs.findFirst({ filters: { $and: [{ slug }, scope] }, status: 'draft', populate: POPULATE });
+    if (hit && (!hit.releaseDate || !year || String(hit.releaseDate).startsWith(year))) return hit;
+  }
+  // Title in either spelling (a Hindi entry may carry the Hindi or the English title).
+  const titles = [...new Set([title, titleEn].filter(Boolean))].map((t) => ({ title: { $eqi: t } }));
+  const same = await docs.findMany({ filters: { $and: [{ $or: titles }, scope] }, status: 'draft', populate: POPULATE, limit: 10 });
   // Same title, same year (or no date yet). A remake with another year is a different movie.
   return same.find((m: any) => !m.releaseDate || !year || String(m.releaseDate).startsWith(year)) || null;
 };
@@ -283,16 +298,15 @@ export const upsertMovie = async (strapi: any, result: WriterResult, opts: { ove
     if (isEmpty(value)) continue;
     if (want(field)) { data[field] = value; filled.push(field); } else kept.push(field);
   }
-  if (isNew) {
-    data.title = f.title;
-    data.language = f.language || 'en';
-  }
+  if (isNew) data.language = f.language || 'en';
+  // Title: Hindi movie = Hindi title. Set on create; replaced on an existing movie only with overwrite.
+  if (f.title && (isNew || overwrite) && f.title !== existing?.title) data.title = f.title;
   if (result.tmdb_id && (isNew || isEmpty(existing?.tmdb_id))) data.tmdb_id = String(result.tmdb_id);
   if (result.imdb_id && hasAttr(strapi, 'imdb_id') && (isNew || isEmpty(existing?.imdb_id))) data.imdb_id = String(result.imdb_id);
   const year = result.release_year || String(f.releaseDate || '').slice(0, 4) || null;
   const lang = f.language === 'hi' ? 'hi' : 'en';
   if (isNew || isEmpty(existing?.slug)) {
-    const baseSlug = slugOf(f.title || existing?.title || '') + (lang === 'hi' ? '-hindi' : '');
+    const baseSlug = movieSlug(f.title_en || f.title || existing?.title || '', lang);
     data.slug = await uniqueSlug(strapi, baseSlug, year, existing?.documentId);
   }
 
