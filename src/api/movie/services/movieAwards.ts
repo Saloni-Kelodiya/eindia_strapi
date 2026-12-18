@@ -283,4 +283,135 @@ export async function fetchSerpAwardsFallback(_movie: {
   };
 }
 
-export default { fetchWikipediaAwardsFallback, fetchSerpAwardsFallback };
+// ==========================================
+// Gemini awards (same approach as the celebrity automation)
+// ==========================================
+const GEMINI_AWARD_MODELS = (process.env.GEMINI_MODELS ||
+  'gemini-3.5-flash-lite,gemini-3.6-flash,gemini-3.8-flash,gemini-3.1-pro')
+  .split(',').map((m) => m.trim().replace(/-+$/, '')).filter(Boolean);
+const MAX_GEMINI_AWARDS = Math.max(1, Number(process.env.MOVIE_GEMINI_MAX_AWARDS) || 25);
+
+/** 'fallback' (default): only when Wikipedia found no rows. 'always': every run. 'off': never. */
+export function geminiAwardsMode(): 'fallback' | 'always' | 'off' {
+  const mode = String(process.env.MOVIE_AWARDS_GEMINI || 'fallback').trim().toLowerCase();
+  return mode === 'always' || mode === 'off' ? mode : 'fallback';
+}
+
+function parseGeminiJson(text: string): any {
+  const cleaned = text.replace(/```json/gi, '').replace(/```/g, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.search(/[[{]/);
+    const end = Math.max(cleaned.lastIndexOf('}'), cleaned.lastIndexOf(']'));
+    if (start < 0 || end <= start) throw new Error('Gemini did not return valid JSON.');
+    return JSON.parse(cleaned.slice(start, end + 1));
+  }
+}
+
+/**
+ * Asks Gemini for the movie's awards, the way the celebrity lifecycle fills
+ * celebrity awards: Gemini models are tried in order (first failure -> next)
+ * and the JSON list is mapped onto the movie-elements.award component.
+ * Rows are labelled sourceName "Gemini AI" so editors can review them.
+ */
+export async function fetchGeminiAwards(movie: {
+  title?: string | null;
+  releaseDate?: string | null;
+  imdbId?: string | null;
+  directors?: string[];
+  cast?: string[];
+  language?: 'English' | 'Hindi';
+}): Promise<AwardResult> {
+  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!apiKey) return { status: 'not_configured', data: [], message: 'GEMINI_API_KEY is not set.' };
+  const title = clean(movie.title);
+  if (!title) return { status: 'insufficient_data', data: [], message: 'Movie title is missing.' };
+
+  const releaseYear = clean(movie.releaseDate)?.slice(0, 4) || null;
+  const isHindi = movie.language === 'Hindi';
+  const identity = [
+    'Title: ' + title,
+    releaseYear ? 'Release year: ' + releaseYear : '',
+    clean(movie.imdbId) ? 'IMDb ID: ' + clean(movie.imdbId) : '',
+    movie.directors?.length ? 'Director: ' + movie.directors.slice(0, 3).join(', ') : '',
+    movie.cast?.length ? 'Lead cast: ' + movie.cast.slice(0, 6).join(', ') : '',
+  ].filter(Boolean).join('\n');
+
+  const prompt = `List the awards and award nominations received by this movie (and its cast/crew for work on this movie).
+${identity}
+
+Rules:
+- Only include real awards you are confident about for THIS exact movie (not a remake or another film with the same name).
+- Include film awards ceremonies such as National Film Awards, Filmfare, IIFA, Screen, Zee Cine, Oscars, BAFTA, Golden Globes and festival awards.
+- "year" is the ceremony year (YYYY).
+- "name" is the recipient (person name, or the movie title when the movie itself is the recipient).
+- "won" is true for a win and false for a nomination.
+- If you do not know any awards for this movie, return an empty "awards" array. Do not guess.
+- ${isHindi ? 'Write award names, categories and recipients in Hindi (Devanagari script). Keep JSON keys in English.' : 'Write all values in English.'}
+- Return at most ${MAX_GEMINI_AWARDS} rows, wins first.
+
+Return ONLY a valid JSON object. Do not include markdown tags.
+{
+  "awards": [{"name": "Award", "category": "Cat", "year": "YYYY", "recipient": "Person or movie", "won": true}]
+}`;
+
+  const errors: string[] = [];
+  for (const model of GEMINI_AWARD_MODELS) {
+    try {
+      const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+        signal: AbortSignal.timeout(Number(process.env.GEMINI_AWARDS_TIMEOUT_MS) || 60000),
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
+        }),
+      });
+      if (!response.ok) throw new Error('HTTP ' + response.status + ': ' + (await response.text()).slice(0, 300));
+      const result: any = await response.json();
+      const text = (result?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || '').join('').trim();
+      if (!text) throw new Error('Gemini returned an empty response.');
+      const parsed = parseGeminiJson(text);
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.awards) ? parsed.awards : [];
+
+      const unique = new Map<string, AwardRow>();
+      for (const item of list) {
+        const awardTitle = clean(item?.name ?? item?.award ?? item?.title);
+        const category = clean(item?.category) || 'Award';
+        const year = ceremonyYear(String(item?.year ?? ''));
+        const won = item?.won === true || /^(true|won|winner)$/i.test(String(item?.won ?? item?.result ?? ''));
+        const recipient = clean(item?.recipient ?? item?.project) || title;
+        if (!awardTitle || !year) continue;
+        const awardStatus: AwardRow['awardStatus'] = won ? 'Won' : 'Nominated';
+        const row: AwardRow = {
+          title: awardTitle.slice(0, 255),
+          category: category.slice(0, 255),
+          year,
+          awardStatus,
+          iconType: won ? 'gold' : 'silver',
+          name: recipient.slice(0, 255),
+          sourceName: 'Gemini AI',
+          sourceUrl: '',
+        };
+        const key = [normalize(row.title), normalize(row.category), year, awardStatus, normalize(row.name)].join('|');
+        if (!unique.has(key)) unique.set(key, row);
+      }
+      const data = [...unique.values()]
+        .sort((a, b) => Number(b.awardStatus === 'Won') - Number(a.awardStatus === 'Won'))
+        .slice(0, MAX_GEMINI_AWARDS);
+      strapi.log.info('[Movie Awards] Gemini ' + model + ': ' + list.length + ' rows returned, ' + data.length + ' usable for ' + title + '.');
+      return {
+        status: data.length ? 'success' : 'not_found',
+        data,
+        message: data.length ? 'model: ' + model : 'Gemini (' + model + ') returned no usable awards.',
+      };
+    } catch (error: any) {
+      errors.push(model + ': ' + (error?.message || 'failed'));
+      strapi.log.warn('[Movie Awards] Gemini ' + model + ' failed: ' + (error?.message || 'unknown error'));
+    }
+  }
+  return { status: 'error', data: [], message: 'All Gemini models failed. ' + errors.join(' | ').slice(0, 900) };
+}
+
+export default { fetchWikipediaAwardsFallback, fetchSerpAwardsFallback, fetchGeminiAwards };

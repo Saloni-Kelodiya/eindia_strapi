@@ -14,7 +14,9 @@ Movie enrichment runs after create and after edits to the movie identity fields.
 - **TMDB**: synopsis, release date/year, runtime, production countries, spoken languages, genres, poster, backdrop, cast, crew, trailer, certification, watch providers, user-submitted reviews, budget and revenue where present.
 - **OMDb** (requires `OMDB_API_KEY` and IMDb ID): IMDb rating/votes, Metascore, Rotten Tomatoes rating, plot/runtime/country/certification and domestic box-office text when available.
 - **Wikidata**: received awards (P166) matched by exact IMDb ID. These statements are saved as wins only; nominations are never inferred.
-- **Gemini** (requires `GEMINI_API_KEY`): SEO meta description and FAQs from collected provider facts. It is not used to invent cast, ratings, awards, release dates or OTT availability.
+- **Wikipedia**: the accolades table on the movie article or its "List of accolades" page, parsed deterministically.
+- **Gemini awards** (requires `GEMINI_API_KEY`): same approach as the celebrity automation. Gemini models are tried in order and asked for the movie's awards as JSON; rows are saved with `sourceName: "Gemini AI"` so editors can review them. Controlled by `MOVIE_AWARDS_GEMINI`: `fallback` (default, only when Wikipedia found no rows), `always`, or `off`. Outcome is logged in `enrichment_sources.gemini_awards`.
+- **Gemini SEO** (requires `GEMINI_API_KEY`): SEO meta description and FAQs from collected provider facts. It is not used to invent cast, ratings, release dates or OTT availability.
 
 TMDB poster/backdrop and selected cast/crew images are downloaded and uploaded into the Strapi Media Library using the legacy upload-service approach. Image uploads are concurrency-limited. Cast is capped at 50, crew at 30, cast photos at 10, and reviews at 10.
 
@@ -26,6 +28,8 @@ OMDB_API_KEY=your_omdb_api_key
 GEMINI_API_KEY=your_gemini_api_key
 GEMINI_MODELS=gemini-3.8-flash,gemini-3.5-flash
 IMAGE_CONCURRENCY=4
+MOVIE_AWARDS_GEMINI=fallback   # fallback | always | off
+MOVIE_GEMINI_MAX_AWARDS=25
 ```
 
 TMDB is required for title-based search and the primary movie metadata. OMDb and Gemini are optional. Wikidata requires no API key. No SERP provider has been wired into this branch yet; a SERP API key/provider must be selected and configured before search-engine discovery can run.
