@@ -1,4 +1,4 @@
-// Offline test of the celebrity upsert (fake Strapi). Run from my-strapi: node --experimental-strip-types tests/celebrity-upsert.test.mts
+// Offline test of the celebrity upsert (fake Strapi). Run from my-strapi: node --experimental-strip-types --import ./tests/ts-resolve.mjs tests/celebrity-upsert.test.mts
 import assert from 'node:assert/strict';
 import { upsertCelebrity, isEmpty, mergeComponent } from '../src/api/celebrities-profile/services/ai-celebrity.ts';
 
@@ -14,8 +14,13 @@ const db: Record<string, any[]> = {
   'api::celebrities-profile.celebrities-profile': [{ documentId: 'costar1', name: 'Co Star', tmdb_id: '9' }],
   'api::tag.tag': [], 'api::profession.profession': [{ documentId: 'prof-actress', profession_Field: 'Actress' }],
 };
-const match = (row: any, filters: any) => Object.entries(filters || {}).every(([k, v]: any) =>
-  v && typeof v === 'object' && '$eqi' in v ? String(row[k] || '').toLowerCase() === String(v.$eqi).toLowerCase() : row[k] === v);
+const match = (row: any, filters: any): boolean => Object.entries(filters || {}).every(([k, v]: any) => {
+  if (k === '$and') return v.every((f: any) => match(row, f));
+  if (k === '$or') return v.some((f: any) => match(row, f));
+  if (v && typeof v === 'object' && '$eqi' in v) return String(row[k] || '').toLowerCase() === String(v.$eqi).toLowerCase();
+  if (v && typeof v === 'object' && '$null' in v) return (row[k] === undefined || row[k] === null) === v.$null;
+  return row[k] === v;
+});
 const writes: any[] = [];
 const strapi: any = {
   documents: (uid: string) => ({
@@ -84,10 +89,24 @@ strapi.contentTypes = { 'api::celebrities-profile.celebrities-profile': { attrib
   ['name','Slug','Bio','Avatar','Birthdate','tagline','popularname','profile_bg_poster','professions','familyDetails','personalLife',
    'social_account','upcomingprojects','carrerTimeline','awards','relatedCelebrity','total_movies','total_awards','total_tvshows',
    'total_webseries','language','trending','deathDate','tmdb_id','tag'].map((k) => [k, {}])) } };
-const old = structuredClone(result); old.tmdb_id = '88'; old.fields.name = 'Old Schema Star';
+const old = structuredClone(result); old.tmdb_id = '88'; old.fields.name = 'Old Schema Star'; old.fields.Slug = 'old-schema-star';
 const r4 = await upsertCelebrity(strapi, old);
 const saved = writes.at(-1).data;
 assert.ok(!('faqs' in saved) && !('metadescription' in saved) && saved.Bio === 'bio');
 assert.ok(r4.notes.some((n: string) => n.includes('skipped') && n.includes('faqs')));
 assert.ok(!r4.filled.includes('faqs'));
+
+// 5) Hindi profile: separate entry (same tmdb_id as the English one), family linked to "-hindi" profiles
+delete strapi.contentTypes;
+db['api::celebrities-profile.celebrities-profile'].push(
+  { documentId: 'costar-hi', name: 'को स्टार', Slug: 'co-star-hindi', language: 'hi', tmdb_id: '9' });
+const hi = structuredClone(result); hi.fields.language = 'hi'; hi.fields.Slug = 'test-star-hindi'; hi.fields.name = 'टेस्ट स्टार';
+const r5 = await upsertCelebrity(strapi, hi);
+assert.equal(r5.action, 'created');                                       // English "Test Star" (tmdb 77) NOT overwritten
+const hiDoc = writes.at(-1).data;
+assert.equal(hiDoc.Slug, 'test-star-hindi'); assert.equal(hiDoc.language, 'hi');
+assert.deepEqual(hiDoc.relatedCelebrity, [{ celebrities_profiles: ['costar-hi'], relation: 'Father: Co Star' }]);
+const r6 = await upsertCelebrity(strapi, structuredClone(hi));
+assert.equal(r6.action, 'updated');                                       // re-run finds the Hindi one by Slug
+assert.equal(db['api::celebrities-profile.celebrities-profile'].filter((d) => d.tmdb_id === '77').length, 2);
 console.log('ALL STRAPI UPSERT TESTS OK');

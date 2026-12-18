@@ -3,7 +3,7 @@
 //
 // Rules
 // - Input: a name, an IMDb ID (nm…) or a TMDB person ID / link.
-// - Upsert: the existing profile is found by tmdb_id, else by name. On update only EMPTY fields are
+// - Upsert: the existing profile is found by Slug, tmdb_id or name, in the SAME language (Hindi = "<name>-hindi"). On update only EMPTY fields are
 //   filled, unless "overwrite" is on. A non-empty field is never replaced by an empty value.
 // - Media: Avatar, profile_bg_poster and the posters of career timeline / upcoming projects are
 //   downloaded from TMDB and uploaded to the Media Library.
@@ -14,6 +14,7 @@
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { findCelebrityProfile } from '../../../utils/celebrity-lookup';
 
 const UID = 'api::celebrities-profile.celebrities-profile';
 const TAG = 'api::tag.tag';
@@ -202,13 +203,12 @@ const findOrCreateProfessions = async (strapi: any, names: string[]) => {
 
 // Family members (father, wife, brother, ...) that ALREADY have a profile (by tmdb_id, else by name).
 // The relation text is only the relationship and the name, e.g. "Father: Salim Khan". Nothing is created.
-const resolveRelated = async (strapi: any, related: WriterResult['related'], selfId?: string) => {
+// Same language as this profile: a Hindi profile links "salim-khan-hindi", an English one "salim-khan".
+const resolveRelated = async (strapi: any, related: WriterResult['related'], selfId: string | undefined, lang: string) => {
   const out: any[] = [];
   for (const r of related || []) {
     if (out.length >= 10) break;
-    const hit =
-      (r.tmdb_id && (await strapi.documents(UID).findFirst({ filters: { tmdb_id: r.tmdb_id }, fields: ['name'] }))) ||
-      (await strapi.documents(UID).findFirst({ filters: { name: { $eqi: r.name } }, fields: ['name'] }));
+    const hit = await findCelebrityProfile(strapi, { tmdb_id: r.tmdb_id, name: r.name }, lang);
     if (hit && hit.documentId !== selfId) {
       out.push({ celebrities_profiles: [hit.documentId], relation: String(r.relation || r.name).slice(0, 250) });
     }
@@ -237,10 +237,11 @@ export const upsertCelebrity = async (strapi: any, result: WriterResult, overwri
   const filled: string[] = [];
   const kept: string[] = [];
 
+  // Same language only: the Hindi and the English profile of a person are separate entries.
+  const lang = f.language === 'hi' ? 'hi' : 'en';
   const existing =
-    (result.tmdb_id &&
-      (await strapi.documents(UID).findFirst({ filters: { tmdb_id: result.tmdb_id }, status: 'draft', populate: POPULATE }))) ||
-    (await strapi.documents(UID).findFirst({ filters: { name: { $eqi: f.name } }, status: 'draft', populate: POPULATE }));
+    (f.Slug && (await strapi.documents(UID).findFirst({ filters: { Slug: f.Slug }, status: 'draft', populate: POPULATE }))) ||
+    (await findCelebrityProfile(strapi, { tmdb_id: result.tmdb_id, name: f.name }, lang, { status: 'draft', populate: POPULATE }));
   const isNew = !existing;
   const slug = existing?.Slug || f.Slug || slugOf(f.name);
   const want = (field: string) => isNew || overwrite || isEmpty(existing?.[field]);
@@ -311,7 +312,7 @@ export const upsertCelebrity = async (strapi: any, result: WriterResult, overwri
 
   // Related celebrities: only profiles that already exist.
   if (want('relatedCelebrity')) {
-    const related = await resolveRelated(strapi, result.related, existing?.documentId);
+    const related = await resolveRelated(strapi, result.related, existing?.documentId, lang);
     if (related.length) {
       data.relatedCelebrity = related;
       filled.push('relatedCelebrity');

@@ -19,11 +19,21 @@ const result = (name) => ({
   cast: [{ actor_name: 'Lead Star', characterName: 'Inspector Rao', tmdb_id: '9', photo_url: 'https://img.test/l.jpg' },
          { actor_name: 'Side Star', characterName: 'Smuggler', tmdb_id: '10', photo_url: null }],
   crew: [{ name: 'Big Director', role: 'Director', tmdb_id: '20', photo_url: 'https://img.test/d.jpg' }],
+  imdb_rating: '8.1',
   notes: ['Sources: test'], report: { source: 'TMDB', sources: ['https://www.themoviedb.org/movie/555'], seconds: 1 },
 });
+// Hindi run: what movie.py returns for a Hindi movie (names in Hindi, English kept for the profile lookup)
+const hindi = (r) => {
+  r.fields.language = 'hi';
+  r.fields.title_en = r.fields.title; r.fields.title = 'टेस्ट फ़िल्म';
+  r.fields.award = [{ ...r.fields.award[0], title: 'फिल्मफेयर अवॉर्ड्स', category: 'सर्वश्रेष्ठ फिल्म', name: 'टेस्ट फिल्म' }];
+  r.cast = r.cast.map((c) => ({ ...c, actor_name_en: c.actor_name, actor_name: c.actor_name === 'Lead Star' ? 'लीड स्टार' : 'साइड स्टार' }));
+  r.crew = r.crew.map((c) => ({ ...c, name_en: c.name, name: 'बिग डायरेक्टर' }));
+  return r;
+};
 global.fetch = async (input, init) => {
   const u = String(input?.url || input);
-  if (u.includes('/movie-writer')) { const body = JSON.parse(init.body); global.__writerCalls.push(body); return new Response(JSON.stringify(result(body.name)), { status: 200, headers: { 'content-type': 'application/json' } }); }
+  if (u.includes('/movie-writer')) { const body = JSON.parse(init.body); global.__writerCalls.push(body); return new Response(JSON.stringify(body.language === 'hi' ? hindi(result(body.name)) : result(body.name)), { status: 200, headers: { 'content-type': 'application/json' } }); }
   if (u.startsWith('https://img.test/')) {
     if (u.includes('broken')) return new Response('no', { status: 404 });
     while (!JPG) await new Promise((r) => setTimeout(r, 20));

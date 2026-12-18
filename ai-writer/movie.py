@@ -9,6 +9,8 @@ Same approach as celebrity.py:
   5. AI (cheapest OpenAI nano) pass 1 fills ONLY gaps from those sources; pass 2 writes the description,
      meta description and FAQs from the collected facts. Nothing is taken from AI memory.
   6. Awards: movie_awards.find_awards (Wikipedia tables + official IIFA pages only).
+  7. Hindi movie: cast, character, crew and award names written in Hindi (English kept for profile lookup).
+  IMDb rating comes from OMDb (needs OMDB_API_KEY).
 
 Returns data for the Movie schema; Strapi (src/api/movie/services/ai-movie.ts) saves it as a DRAFT.
 """
@@ -124,6 +126,8 @@ __INSTRUCTIONS__"""
 
 # ---------------------------------------------------------------- helpers
 
+DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+
 def _c(value: Any, limit: int | None = None) -> str:
     return cel._clean(value, limit)
 
@@ -232,7 +236,7 @@ async def tmdb_film(client: httpx.AsyncClient, kind: str, value: str, year: int 
         if not mid:
             return None
         d = await cel.tmdb_get(client, f"/movie/{mid}",
-                               append_to_response="credits,videos,release_dates,external_ids,watch/providers")
+                               append_to_response="credits,videos,release_dates,external_ids,watch/providers,translations")
         return tmdb_facts(d, today) if d else None
     except Exception as e:  # noqa: BLE001
         notes.append(f"CHECK TMDB not reachable ({cel._err(e)}). Some Indian networks block themoviedb.org: "
@@ -278,6 +282,9 @@ def tmdb_facts(d: dict, today: date) -> dict:
         "source": "TMDB", "tmdb_id": str(d.get("id") or ""),
         "imdb_id": d.get("imdb_id") or (d.get("external_ids") or {}).get("imdb_id"),
         "title": _c(d.get("title"), 200), "original_title": _c(d.get("original_title"), 200),
+        # Hindi title from TMDB's Hindi translation (used for Hindi movies)
+        "title_hi": next((_c(t.get("data", {}).get("title"), 200) for t in (d.get("translations") or {}).get("translations") or []
+                          if t.get("iso_639_1") == "hi" and DEVANAGARI.search(str(t.get("data", {}).get("title") or ""))), ""),
         "releaseDate": release, "releaseType": release_type(release, d.get("status"), today),
         "duration": runtime_text(d.get("runtime")),
         "country": ", ".join(_c(c.get("name")) for c in d.get("production_countries") or [] if c.get("name")),
@@ -317,11 +324,11 @@ async def wikidata_film_qid(client: httpx.AsyncClient, kind: str, value: str, wi
     return None
 
 
-async def _entities(client: httpx.AsyncClient, ids: list[str], props: str) -> dict:
+async def _entities(client: httpx.AsyncClient, ids: list[str], props: str, languages: str = "en") -> dict:
     out: dict = {}
     for i in range(0, len(ids), 50):
         data = await cel._wd(client, cel.WD_API, action="wbgetentities", ids="|".join(ids[i:i + 50]),
-                             props=props, languages="en")
+                             props=props, languages=languages)
         out.update(data.get("entities") or {})
     return out
 
@@ -331,7 +338,7 @@ def _label(ent: dict | None) -> str:
 
 
 async def wikidata_film(client: httpx.AsyncClient, qid: str, today: date) -> dict | None:
-    film = (await _entities(client, [qid], "claims|labels|sitelinks")).get(qid)
+    film = (await _entities(client, [qid], "claims|labels|sitelinks", "en|hi")).get(qid)
     if not film:
         return None
     claims = film.get("claims") or {}
@@ -383,6 +390,7 @@ async def wikidata_film(client: httpx.AsyncClient, qid: str, today: date) -> dic
     return {
         "source": "Wikidata", "qid": qid, "tmdb_id": str(tmdb_film_id or ""), "imdb_id": imdb,
         "title": _label(film), "original_title": "", "releaseDate": release,
+        "title_hi": _c(((film.get("labels") or {}).get("hi") or {}).get("value"), 200),
         "releaseType": release_type(release, None, today), "duration": runtime_text(minutes),
         "country": ", ".join(x for x in (_label(ents.get(q)) for q in cel._claim(film, "P495")) if x),
         "overview": "", "tagline": "",
@@ -441,7 +449,12 @@ async def omdb_film(client: httpx.AsyncClient, imdb_id: str | None) -> dict:
         rel = datetime.strptime(val("Released") or "", "%d %b %Y").date().isoformat()
     except ValueError:
         pass
-    return {"duration": runtime_text(minutes.group(1)) if minutes else None, "releaseDate": rel,
+    rating = val("imdbRating")
+    try:
+        rating = f"{float(rating):.1f}" if rating and 0 < float(rating) <= 10 else None
+    except ValueError:
+        rating = None
+    return {"imdb_rating": rating, "duration": runtime_text(minutes.group(1)) if minutes else None, "releaseDate": rel,
             "genres": [g.strip() for g in (val("Genre") or "").split(",") if g.strip()],
             "languages": [g.strip() for g in (val("Language") or "").split(",") if g.strip()],
             "country": val("Country"), "plot": val("Plot"),
@@ -454,7 +467,7 @@ async def omdb_film(client: httpx.AsyncClient, imdb_id: str | None) -> dict:
 
 # ---------------------------------------------------------------- merge + checks
 
-EMPTY_FACTS = {"source": None, "tmdb_id": "", "imdb_id": None, "title": "", "original_title": "", "releaseDate": None,
+EMPTY_FACTS = {"source": None, "tmdb_id": "", "imdb_id": None, "title": "", "title_hi": "", "original_title": "", "releaseDate": None,
                "releaseType": None, "duration": None, "country": "", "overview": "", "tagline": "", "genres": [],
                "languages": [], "certification": None, "trailer_id": None, "poster_url": None, "backdrop_url": None,
                "cast": [], "crew": [], "where_to_watch": [], "boxOffice": {}, "url": None}
@@ -567,6 +580,82 @@ def queries_for(title: str, year: int | None, have_basics: bool) -> list[str]:
     return qs[:MAX_SEARCHES]
 
 
+# ---------------------------------------------------------------- Hindi names
+
+HINDI_PROMPT = """Write each English text below in Hindi (Devanagari script), the way Hindi film news sites write it.
+- People's names and film character names: transliterate the sound (Salman Khan -> सलमान खान). Never translate their meaning.
+- Award ceremony names: their usual Hindi form (Filmfare Awards -> फिल्मफेयर अवॉर्ड्स, National Film Awards -> राष्ट्रीय फिल्म पुरस्कार).
+- Award categories: translate (Best Actor -> सर्वश्रेष्ठ अभिनेता, Best Music Director -> सर्वश्रेष्ठ संगीत निर्देशक).
+- Film titles: transliterate.
+Do not add or remove information. Return JSON {"items": {"<English text>": "<Hindi>"}} with EVERY input text as a key.
+TEXTS:
+__TEXTS__"""
+
+
+async def to_hindi(texts: list[str], notes: list[str], what: str) -> dict[str, str]:
+    """One AI call: English text -> Hindi (Devanagari). Returns only valid Hindi forms."""
+    todo = list(dict.fromkeys(t.strip() for t in texts if isinstance(t, str) and t.strip() and not DEVANAGARI.search(t)))
+    if not todo:
+        return {}
+    if not cel.OPENAI_API_KEY:
+        notes.append(f"CHECK OPENAI_API_KEY is not set: {what} left in English")
+        return {}
+    import json
+    try:
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            out = await cel.openai_json(client, "You write Hindi text for an Indian entertainment site. Return JSON only.",
+                                        HINDI_PROMPT.replace("__TEXTS__", json.dumps(todo, ensure_ascii=False)))
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"CHECK {what} left in English: Hindi translation failed ({cel._err(e)})")
+        return {}
+    items = (out or {}).get("items") if isinstance(out, dict) else None
+    items = items if isinstance(items, dict) else {}
+    return {k: _c(v, 300) for k, v in items.items()
+            if isinstance(v, str) and DEVANAGARI.search(v) and len(v) <= 3 * len(k) + 30}
+
+
+async def hindi_title(f: dict, notes: list[str]) -> str:
+    """Hindi movie title: TMDB Hindi translation, else Wikidata Hindi label, else AI transliteration."""
+    if DEVANAGARI.search(f.get("title_hi") or ""):
+        return f["title_hi"]
+    got = (await to_hindi([f.get("title") or ""], notes, "title")).get((f.get("title") or "").strip())
+    if got:
+        notes.append(f"CHECK Hindi title \"{got}\" was written by AI (TMDB / Wikidata have no Hindi title)")
+        return got
+    return f.get("title") or ""
+
+
+async def hindi_names(cast: list[dict], crew: list[dict], awards: list[dict], notes: list[str],
+                      known: dict[str, str] | None = None) -> None:
+    """Hindi movie: cast, character, crew and award names in Hindi (in place).
+    English originals stay in actor_name_en / name_en, used by Strapi to find the "-hindi" celebrity profile."""
+    texts: list[str] = []
+    for p in cast:
+        texts += [p.get("actor_name"), p.get("characterName")]
+    texts += [p.get("name") for p in crew]
+    for a in awards:
+        texts += [a.get("title"), a.get("category"), a.get("name")]
+    todo = list(dict.fromkeys(t.strip() for t in texts if isinstance(t, str) and t.strip() and not DEVANAGARI.search(t)))
+    for p in cast:
+        p["actor_name_en"] = p.get("actor_name")
+    for p in crew:
+        p["name_en"] = p.get("name")
+    known = {k: v for k, v in (known or {}).items() if k and v and DEVANAGARI.search(v)}
+    rest = [t for t in todo if t not in known]
+    hi = {**known, **(await to_hindi(rest, notes, "cast / award names") if rest else {})}
+    tr = lambda t: hi.get(t.strip(), t) if isinstance(t, str) and t.strip() else t  # noqa: E731
+    for p in cast:
+        p["actor_name"], p["characterName"] = tr(p.get("actor_name")), tr(p.get("characterName"))
+    for p in crew:
+        p["name"] = tr(p.get("name"))
+    for a in awards:
+        for k in ("title", "category", "name"):
+            a[k] = tr(a.get(k))
+    left = [t for t in todo if t not in hi]
+    if left:
+        notes.append(f"CHECK {len(left)} names left in English (no Hindi form returned): {', '.join(left[:5])}")
+
+
 # ---------------------------------------------------------------- pipeline
 
 async def write_movie(name: str, language: str, instructions: str = "", with_awards: bool = True) -> dict:
@@ -607,6 +696,10 @@ async def write_movie(name: str, language: str, instructions: str = "", with_awa
                                           "Try \"Title (year)\", the IMDb ID (tt…) or the TMDB ID."}
         f = fill_gaps(EMPTY_FACTS, facts or wd)
         f["title"] = f.get("title") or (wiki.get("title", "").split(" (")[0]) or title
+        if not f.get("title_hi") and wd and wd.get("title_hi"):
+            f["title_hi"] = wd["title_hi"]
+        # Hindi movie: title in Hindi (TMDB / Wikidata, else AI); the slug is still built from the English title.
+        display_title = await hindi_title(f, notes) if language == "hi" else f["title"]
         if not f.get("poster_url") and wiki.get("poster_url"):
             f["poster_url"] = wiki["poster_url"]
         if facts and not facts.get("cast"):
@@ -614,6 +707,10 @@ async def write_movie(name: str, language: str, instructions: str = "", with_awa
 
         # 3) OMDb gaps
         omdb = await omdb_film(client, f.get("imdb_id"))
+        if not ma.OMDB_KEY:
+            notes.append("CHECK OMDB_API_KEY is not set: IMDb rating not filled")
+        elif f.get("imdb_id") and not omdb.get("imdb_rating"):
+            notes.append("CHECK IMDb rating not found on OMDb")
         if omdb:
             f = fill_gaps(f, {k: v for k, v in omdb.items() if k not in ("plot", "url")})
             if not f.get("overview") and omdb.get("plot"):
@@ -660,7 +757,7 @@ async def write_movie(name: str, language: str, instructions: str = "", with_awa
         content: dict = {}
         if cel.OPENAI_API_KEY:
             src_text = "\n\n".join(f"[{s['title']}] {s['text'][:9000]}" for s in sources[:3])
-            prompt = (CONTENT_PROMPT.replace("__TITLE__", f["title"])
+            prompt = (CONTENT_PROMPT.replace("__TITLE__", display_title)
                       .replace("__LANGUAGE__", "Hindi (Devanagari script)" if language == "hi" else "English")
                       .replace("__FACTS__", brief(f)).replace("__SOURCES__", src_text or "(none)")
                       .replace("__INSTRUCTIONS__", f"Editor instructions: {instructions}" if instructions else ""))
@@ -684,17 +781,22 @@ async def write_movie(name: str, language: str, instructions: str = "", with_awa
         except Exception as e:  # noqa: BLE001
             notes.append(f"CHECK awards not fetched ({cel._err(e)}); use the Movie Awards page later")
 
+    cast, crew = [dict(p) for p in f.get("cast") or []], [dict(p) for p in f.get("crew") or []]
+    if language == "hi":
+        await hindi_names(cast, crew, awards, notes, {f["title"]: display_title})
+
     notes += [f"CHECK {p}" for p in report.pop("searches_log", []) if f"CHECK {p}" not in notes]
     box = {k: v for k, v in (f.get("boxOffice") or {}).items() if v}
     fields = {
-        "title": f["title"],
+        "title": display_title,
+        "title_en": f["title"],          # for the slug ("<english-title>-hindi") and lookups; not saved
         "releaseDate": f.get("releaseDate"),
         "releaseType": f.get("releaseType"),
         "duration": f.get("duration"),
         "country": f.get("country") or None,
         "trailer_id": f.get("trailer_id"),
         "description": description or None,
-        "metadescription": meta_ok(content.get("metadescription"), f["title"]),
+        "metadescription": meta_ok(content.get("metadescription"), display_title),
         "faqs": clean_faqs(content.get("faqs")),
         "boxOffice": [box] if box else [],
         "where_to_watch": f.get("where_to_watch") or [],
@@ -713,7 +815,8 @@ async def write_movie(name: str, language: str, instructions: str = "", with_awa
         "genres": f.get("genres") or [], "languages": f.get("languages") or [],
         "release_year": str(f.get("releaseDate") or "")[:4] or (str(film_year) if film_year else None),
         "age_rating": f.get("certification"),
-        "cast": f.get("cast") or [], "crew": f.get("crew") or [],
+        "imdb_rating": f.get("imdb_rating"),
+        "cast": cast, "crew": crew,
         "notes": notes, "report": report,
     }
 
