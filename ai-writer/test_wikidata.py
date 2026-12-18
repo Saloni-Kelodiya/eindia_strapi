@@ -18,6 +18,9 @@ ENTITY = {"Q42": {
         "P4985": [{"mainsnak": {"datavalue": {"value": "224513"}}}],
         "P569": [{"mainsnak": {"datavalue": {"value": {"time": "+1987-03-03T00:00:00Z"}}}}],
         "P2003": [{"mainsnak": {"datavalue": {"value": "teststar"}}}],
+        "P1449": [{"mainsnak": {"datavalue": {"value": {"text": "Tessie", "language": "en"}}}},
+                  {"mainsnak": {"datavalue": {"value": {"text": "\u091f\u0947\u0938", "language": "hi"}}}}],
+        "P2048": [{"mainsnak": {"datavalue": {"value": {"amount": "+1.65", "unit": "http://www.wikidata.org/entity/Q11573"}}}}],
     }}}
 OCC = {"Q33999": {"labels": {"en": {"value": "actor"}}}, "Q177220": {"labels": {"en": {"value": "singer"}}}}
 
@@ -41,8 +44,12 @@ async def fake_wd(client, url, **p):
 
 
 async def fake_sparql(client, q):
-    if "COUNT(DISTINCT ?film)" in q:
-        return [{"other": "Q9", "otherLabel": "Co Star", "tmdb": "999", "n": "2"}, {"otherLabel": "Q123", "n": "1"}]
+    if "wdt:P22" in q:      # family
+        E = "http://www.wikidata.org/entity/"; P = "http://www.wikidata.org/prop/direct/"
+        return [{"p": P + "P22", "personLabel": "Star Father", "gender": E + "Q6581097"},
+                {"p": P + "P26", "personLabel": "Star Husband", "gender": E + "Q6581097", "tmdb": "555"},
+                {"p": P + "P3373", "personLabel": "Star Sister", "gender": E + "Q6581072"},
+                {"p": P + "P40", "personLabel": "Q999"}]
     return [
         {"film": "Q1", "filmLabel": "First Hit", "date": "2013-04-26T00:00:00Z", "type": "http://www.wikidata.org/entity/Q11424",
          "article": "https://en.wikipedia.org/wiki/First_Hit"},
@@ -68,7 +75,12 @@ assert [m["title"] for m in w["web_series"]] == ["Big Show"]
 assert w["upcoming"][0]["title"] == "Next One" and w["upcoming"][0]["release_date"] is None
 assert w["socials"] == [{"platform": "Instagram", "username": "teststar", "profileurl": "https://www.instagram.com/teststar/",
                          "official_source": "Wikidata"}]
-assert w["costars"] == [{"name": "Co Star", "tmdb_id": "999", "relation": "Co-star in 2 films"}]   # Q-only label dropped
+assert w["costars"] == []
+assert w["relatives"] == [{"name": "Star Father", "relation": "Father", "tmdb_id": ""},
+                          {"name": "Star Husband", "relation": "Husband", "tmdb_id": "555"},
+                          {"name": "Star Sister", "relation": "Sister", "tmdb_id": ""}]          # Q-only label dropped
+assert w["family"]["father"] == "Star Father" and w["family"]["spouse"] == "Star Husband" and w["family"]["sister"] == "Star Sister"
+assert w["nicknames"] == ["Tessie"] and w["height"] == "5'5\""
 assert asyncio.run(run(None, "Test Star"))["id"] == "Q42"                                          # by Wikipedia title
 print("WIKIDATA FACTS OK")
 
@@ -76,7 +88,7 @@ print("WIKIDATA FACTS OK")
 async def tmdb_down(client, path, **p): raise httpx.ConnectError("blocked")
 async def fake_wiki(client, name): return {"title": "Test Star", "url": "https://en.wikipedia.org/wiki/Test_Star",
                                            "birthdate": None, "deathdate": None, "spouse": None}
-async def none_list(client, title): return []
+async def none_list(client, title, *a): return []
 searches = []
 async def fake_search(client, q):
     searches.append(q)
@@ -91,7 +103,11 @@ c.search, c.read_page, c.call_ai = fake_search, fake_read, fake_ai
 r = asyncio.run(c.write_profile("Test Star", "English", ""))
 assert r["ok"] and r["report"]["facts_source"] == "Wikidata", r
 assert r["media"]["avatar_url"].startswith("https://commons.wikimedia.org/") and r["media"]["bg_url"]
-assert r["professions"][:2] == ["Actress", "Singer"] and r["related"][0]["name"] == "Co Star"
+assert r["professions"][:2] == ["Actress", "Singer"]
+assert [x["relation"] for x in r["related"]][:3] == ["Father: Star Father", "Husband: Star Husband", "Sister: Star Sister"]
+assert r["related"][1]["tmdb_id"] == "555"
+assert r["fields"]["familyDetails"]["father"] == "Star Father" and r["fields"]["personalLife"]["height"] == "5'5\""
+assert "Tessie" in (r["fields"]["popularname"] or "")
 assert r["tmdb_id"] == "224513"
 assert r["fields"]["social_account"][0]["platform"] == "Instagram"
 assert [p["title"] for p in r["fields"]["upcomingprojects"]] == ["Next One"]

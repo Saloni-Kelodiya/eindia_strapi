@@ -1,0 +1,33 @@
+const sharp = require(process.cwd() + '/node_modules/sharp');
+const real = global.fetch;
+let JPG = null;
+sharp({ create: { width: 40, height: 60, channels: 3, background: '#c33' } }).jpeg().toBuffer().then((b) => (JPG = b));
+global.__writerCalls = [];
+const result = (name) => ({
+  ok: true, tmdb_id: '555', imdb_id: 'tt7654321',
+  fields: {
+    title: 'Test Film', releaseDate: '2024-03-08', releaseType: 'released', duration: '154 min', country: 'India',
+    trailer_id: 'tr1', description: 'Test Film is a 2024 Hindi action thriller.\n\n## Plot\nA cop hunts a smuggler.',
+    metadescription: 'Test Film: a 2024 Hindi thriller.', faqs: [{ question: 'When?', answer: '2024.' }],
+    boxOffice: [{ budget: '₹80 crore', worldwideCollection: '₹310 crore', verdict: 'Superhit', sourceName: 'x' }],
+    where_to_watch: [{ platform: 'Netflix', watch_status: 'subscription', url: 'https://tmdb/watch' }, { platform: 'Bad TV', watch_status: 'free' }],
+    award: [{ title: 'Filmfare Awards', category: 'Best Film', name: 'Test Film', year: 2025, awardStatus: 'Won', iconType: 'gold' }],
+    language: 'en',
+  },
+  media: { poster_url: 'https://img.test/p.jpg', backdrop_url: 'https://img.test/broken.jpg' },
+  genres: ['Action', 'Thriller'], languages: ['Hindi'], release_year: '2024', age_rating: 'UA',
+  cast: [{ actor_name: 'Lead Star', characterName: 'Inspector Rao', tmdb_id: '9', photo_url: 'https://img.test/l.jpg' },
+         { actor_name: 'Side Star', characterName: 'Smuggler', tmdb_id: '10', photo_url: null }],
+  crew: [{ name: 'Big Director', role: 'Director', tmdb_id: '20', photo_url: 'https://img.test/d.jpg' }],
+  notes: ['Sources: test'], report: { source: 'TMDB', sources: ['https://www.themoviedb.org/movie/555'], seconds: 1 },
+});
+global.fetch = async (input, init) => {
+  const u = String(input?.url || input);
+  if (u.includes('/movie-writer')) { const body = JSON.parse(init.body); global.__writerCalls.push(body); return new Response(JSON.stringify(result(body.name)), { status: 200, headers: { 'content-type': 'application/json' } }); }
+  if (u.startsWith('https://img.test/')) {
+    if (u.includes('broken')) return new Response('no', { status: 404 });
+    while (!JPG) await new Promise((r) => setTimeout(r, 20));
+    return new Response(JPG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+  }
+  return new Response('{}', { status: 404 });
+};

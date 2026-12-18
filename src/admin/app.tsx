@@ -23,6 +23,24 @@ export default {
       Component: () => import('./pages/CelebrityWriter'),
       permissions: [],
     });
+
+    // Movie automation: title / IMDb ID / TMDB ID → verified data → Movie draft
+    app.addMenuLink({
+      to: 'movie-writer',
+      icon: Feather,
+      intlLabel: { id: 'movie-writer.menu', defaultMessage: 'Movie Automation' },
+      Component: () => import('./pages/MovieWriter'),
+      permissions: [],
+    });
+
+    // Movie awards: pick movies → verified awards/nominations → saved on the Movie draft
+    app.addMenuLink({
+      to: 'movie-awards',
+      icon: Feather,
+      intlLabel: { id: 'movie-awards.menu', defaultMessage: 'Movie Awards' },
+      Component: () => import('./pages/MovieAwards'),
+      permissions: [],
+    });
   },
   bootstrap() {},
 };

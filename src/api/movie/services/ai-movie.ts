@@ -230,15 +230,22 @@ export const fitSchema = (strapi: any, data: any, notes: string[]) => {
 
 // ---- upsert ------------------------------------------------------------------
 
-const POPULATE = {
+const BASE_POPULATE = {
   poster: true, backdrop: true, genres: true, languages: true, release_year: true, age_rating: true,
   cast: true, crewMembers: true, boxOffice: true, where_to_watch: true, award: true, celebrities_profiles: true,
 };
 const DATA_FIELDS = ['releaseDate', 'releaseType', 'duration', 'country', 'trailer_id', 'description',
   'metadescription', 'faqs', 'boxOffice', 'where_to_watch', 'award'];
 
+const hasAttr = (strapi: any, key: string) => {
+  const attributes = strapi.contentTypes?.[UID]?.attributes || strapi.getModel?.(UID)?.attributes;
+  return attributes ? key in attributes : true;
+};
+
 const findExisting = async (strapi: any, result: WriterResult, documentId?: string) => {
   const docs = strapi.documents(UID);
+  // faqs exist only in some copies of the schema: populate them when present, so editor FAQs are seen and kept.
+  const POPULATE = hasAttr(strapi, 'faqs') ? { ...BASE_POPULATE, faqs: true } : BASE_POPULATE;
   if (documentId) return docs.findOne({ documentId, status: 'draft', populate: POPULATE });
   if (result.tmdb_id) {
     const hit = await docs.findFirst({ filters: { tmdb_id: String(result.tmdb_id) }, status: 'draft', populate: POPULATE });
@@ -276,6 +283,7 @@ export const upsertMovie = async (strapi: any, result: WriterResult, opts: { ove
     data.language = f.language || 'en';
   }
   if (result.tmdb_id && (isNew || isEmpty(existing?.tmdb_id))) data.tmdb_id = String(result.tmdb_id);
+  if (result.imdb_id && hasAttr(strapi, 'imdb_id') && (isNew || isEmpty(existing?.imdb_id))) data.imdb_id = String(result.imdb_id);
   const year = result.release_year || String(f.releaseDate || '').slice(0, 4) || null;
   if (isNew || isEmpty(existing?.slug)) data.slug = await uniqueSlug(strapi, slugOf(f.title || existing?.title || ''), year, existing?.documentId);
 
