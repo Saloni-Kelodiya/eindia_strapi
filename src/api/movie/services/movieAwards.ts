@@ -283,4 +283,222 @@ export async function fetchSerpAwardsFallback(_movie: {
   };
 }
 
-export default { fetchWikipediaAwardsFallback, fetchSerpAwardsFallback };
+// ==========================================
+// AI awards: OpenAI first, Gemini backup (same model handling as ai-writer/main.py)
+// ==========================================
+const MAX_AI_AWARDS = Math.max(1, Number(process.env.MOVIE_AI_MAX_AWARDS || process.env.MOVIE_GEMINI_MAX_AWARDS) || 25);
+const DEAD_OPENAI_MODELS = new Set<string>(); // 404 / not allowed for this key
+let openAiModelCache: Set<string> | null = null;
+
+/** 'fallback' (default): only when Wikipedia found no rows. 'always': every run. 'off': never. */
+export function aiAwardsMode(): 'fallback' | 'always' | 'off' {
+  const mode = String(process.env.MOVIE_AWARDS_AI || process.env.MOVIE_AWARDS_GEMINI || 'fallback').trim().toLowerCase();
+  return mode === 'always' || mode === 'off' ? mode : 'fallback';
+}
+
+function modelVersion(name: string): number {
+  const m = name.match(/^gpt-(\d+)(?:\.(\d+))?/);
+  return m ? Number(m[1]) * 1000 + Number(m[2] || 0) : 0;
+}
+
+async function openAiModels(apiKey: string): Promise<Set<string>> {
+  if (openAiModelCache) return openAiModelCache;
+  const names = new Set<string>();
+  try {
+    const response = await fetch('https://api.openai.com/v1/models', {
+      headers: { Authorization: 'Bearer ' + apiKey },
+      signal: AbortSignal.timeout(20000),
+    });
+    if (response.ok) {
+      const body: any = await response.json();
+      for (const m of body?.data || []) if (m?.id) names.add(String(m.id));
+    } else {
+      strapi.log.warn('[Movie Awards] Could not list OpenAI models: HTTP ' + response.status);
+    }
+  } catch (error: any) {
+    strapi.log.warn('[Movie Awards] Could not list OpenAI models: ' + (error?.message || 'failed'));
+  }
+  openAiModelCache = names;
+  return names;
+}
+
+/** OPENAI_MODEL first (if set), then the newest flagship GPTs and newest mini this key can use. */
+async function openAiChain(apiKey: string): Promise<string[]> {
+  const forced = String(process.env.OPENAI_MODEL || '').trim();
+  const cheapest = /^(cheapest|lowest|nano)$/i.test(forced);
+  const avail = await openAiModels(apiKey);
+  const pick = (re: RegExp) => [...avail].filter((n) => re.test(n)).sort((a, b) => modelVersion(b) - modelVersion(a));
+  let chain: string[];
+  if (cheapest) {
+    chain = avail.size ? [...pick(/^gpt-\d+(\.\d+)?-nano$/).slice(0, 2), ...pick(/^gpt-\d+(\.\d+)?-mini$/).slice(-1)] : ['gpt-5-nano', 'gpt-5-mini'];
+  } else {
+    chain = forced ? [forced] : [];
+    chain.push(...(avail.size ? [...pick(/^gpt-\d+(\.\d+)?$/).slice(0, 2), ...pick(/^gpt-\d+(\.\d+)?-mini$/).slice(0, 1)] : ['gpt-5', 'gpt-5-mini']));
+  }
+  return [...new Set(chain)].filter((m) => m && !DEAD_OPENAI_MODELS.has(m));
+}
+
+async function callOpenAi(apiKey: string, model: string, prompt: string): Promise<string> {
+  const reasoning = /^(gpt-5|o\d)/.test(model);
+  const payload: Record<string, unknown> = {
+    model,
+    messages: [{ role: 'user', content: prompt }],
+    response_format: { type: 'json_object' },
+    max_completion_tokens: 6000,
+  };
+  if (reasoning) payload.reasoning_effort = String(process.env.OPENAI_REASONING_EFFORT || '').trim() || 'low';
+  else payload.temperature = 0.1;
+  const response = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+    signal: AbortSignal.timeout(Number(process.env.OPENAI_AWARDS_TIMEOUT_MS) || 90000),
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    if (response.status === 404) DEAD_OPENAI_MODELS.add(model);
+    throw new Error('OpenAI HTTP ' + response.status + ': ' + text.slice(0, 300));
+  }
+  const body: any = await response.json();
+  return String(body?.choices?.[0]?.message?.content || '').trim();
+}
+
+async function callGeminiText(apiKey: string, model: string, prompt: string): Promise<string> {
+  const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + model + ':generateContent', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+    signal: AbortSignal.timeout(Number(process.env.GEMINI_AWARDS_TIMEOUT_MS) || 60000),
+    body: JSON.stringify({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.1, responseMimeType: 'application/json' },
+    }),
+  });
+  if (!response.ok) throw new Error('Gemini HTTP ' + response.status + ': ' + (await response.text()).slice(0, 300));
+  const body: any = await response.json();
+  return (body?.candidates?.[0]?.content?.parts || []).map((p: any) => p?.text || '').join('').trim();
+}
+
+function parseAiJson(text: string): any {
+  const cleaned = text.replace(/```json/gi, '').replace(/```/g, '').trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.search(/[[{]/);
+    const end = Math.max(cleaned.lastIndexOf('}'), cleaned.lastIndexOf(']'));
+    if (start < 0 || end <= start) throw new Error('AI did not return valid JSON.');
+    return JSON.parse(cleaned.slice(start, end + 1));
+  }
+}
+
+function mapAiAwards(list: any[], movieTitle: string, sourceName: string): AwardRow[] {
+  const unique = new Map<string, AwardRow>();
+  for (const item of list) {
+    const awardTitle = clean(item?.name ?? item?.award ?? item?.title);
+    const category = clean(item?.category) || 'Award';
+    const year = ceremonyYear(String(item?.year ?? ''));
+    const won = item?.won === true || /^(true|won|winner)$/i.test(String(item?.won ?? item?.result ?? ''));
+    const recipient = clean(item?.recipient ?? item?.project) || movieTitle;
+    if (!awardTitle || !year) continue;
+    const awardStatus: AwardRow['awardStatus'] = won ? 'Won' : 'Nominated';
+    const row: AwardRow = {
+      title: awardTitle.slice(0, 255),
+      category: category.slice(0, 255),
+      year,
+      awardStatus,
+      iconType: won ? 'gold' : 'silver',
+      name: recipient.slice(0, 255),
+      sourceName,
+      sourceUrl: '',
+    };
+    const key = [normalize(row.title), normalize(row.category), year, awardStatus, normalize(row.name)].join('|');
+    if (!unique.has(key)) unique.set(key, row);
+  }
+  return [...unique.values()]
+    .sort((a, b) => Number(b.awardStatus === 'Won') - Number(a.awardStatus === 'Won'))
+    .slice(0, MAX_AI_AWARDS);
+}
+
+/**
+ * Asks OpenAI for the movie's awards (Gemini only as a backup), mapped onto the
+ * movie-elements.award component. Rows are labelled sourceName "OpenAI" or
+ * "Gemini AI" so editors can review them.
+ */
+export async function fetchAiAwards(movie: {
+  title?: string | null;
+  releaseDate?: string | null;
+  imdbId?: string | null;
+  directors?: string[];
+  cast?: string[];
+  language?: 'English' | 'Hindi';
+}): Promise<AwardResult & { model?: string }> {
+  const openAiKey = process.env.OPENAI_API_KEY?.trim();
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  const useGeminiBackup = String(process.env.USE_GEMINI_BACKUP || 'true').toLowerCase() !== 'false';
+  if (!openAiKey && !(geminiKey && useGeminiBackup)) {
+    return { status: 'not_configured', data: [], message: 'OPENAI_API_KEY is not set.' };
+  }
+  const title = clean(movie.title);
+  if (!title) return { status: 'insufficient_data', data: [], message: 'Movie title is missing.' };
+
+  const releaseYear = clean(movie.releaseDate)?.slice(0, 4) || null;
+  const isHindi = movie.language === 'Hindi';
+  const identity = [
+    'Title: ' + title,
+    releaseYear ? 'Release year: ' + releaseYear : '',
+    clean(movie.imdbId) ? 'IMDb ID: ' + clean(movie.imdbId) : '',
+    movie.directors?.length ? 'Director: ' + movie.directors.slice(0, 3).join(', ') : '',
+    movie.cast?.length ? 'Lead cast: ' + movie.cast.slice(0, 6).join(', ') : '',
+  ].filter(Boolean).join('\n');
+
+  const prompt = `List the awards and award nominations received by this movie (and its cast/crew for work on this movie).
+${identity}
+
+Rules:
+- Only include real awards you are confident about for THIS exact movie (not a remake or another film with the same name).
+- Include film awards ceremonies such as National Film Awards, Filmfare, IIFA, Screen, Zee Cine, Oscars, BAFTA, Golden Globes and festival awards.
+- "year" is the ceremony year (YYYY).
+- "recipient" is the person who received it, or the movie title when the movie itself is the recipient.
+- "won" is true for a win and false for a nomination.
+- If you do not know any awards for this movie, return an empty "awards" array. Do not guess.
+- ${isHindi ? 'Write award names, categories and recipients in Hindi (Devanagari script). Keep JSON keys in English.' : 'Write all values in English.'}
+- Return at most ${MAX_AI_AWARDS} rows, wins first.
+
+Return ONLY a valid JSON object in exactly this structure:
+{
+  "awards": [{"name": "Award", "category": "Cat", "year": "YYYY", "recipient": "Person or movie", "won": true}]
+}`;
+
+  const attempts: Array<{ provider: 'OpenAI' | 'Gemini AI'; model: string }> = [];
+  if (openAiKey) for (const model of await openAiChain(openAiKey)) attempts.push({ provider: 'OpenAI', model });
+  if (geminiKey && (useGeminiBackup || !openAiKey)) {
+    const geminiModels = (process.env.GEMINI_MODELS || 'gemini-3.8-flash,gemini-3.5-flash')
+      .split(',').map((m) => m.trim().replace(/-+$/, '')).filter(Boolean);
+    for (const model of geminiModels) attempts.push({ provider: 'Gemini AI', model });
+  }
+
+  const errors: string[] = [];
+  for (const { provider, model } of attempts) {
+    try {
+      const text = provider === 'OpenAI'
+        ? await callOpenAi(openAiKey as string, model, prompt)
+        : await callGeminiText(geminiKey as string, model, prompt);
+      if (!text) throw new Error('empty response');
+      const parsed = parseAiJson(text);
+      const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.awards) ? parsed.awards : [];
+      const data = mapAiAwards(list, title, provider);
+      strapi.log.info('[Movie Awards] ' + provider + ' ' + model + ': ' + list.length + ' rows returned, ' + data.length + ' usable for ' + title + '.');
+      return {
+        status: data.length ? 'success' : 'not_found',
+        data,
+        model,
+        message: data.length ? provider + ' model: ' + model : provider + ' (' + model + ') returned no usable awards.',
+      };
+    } catch (error: any) {
+      errors.push(model + ': ' + (error?.message || 'failed'));
+      strapi.log.warn('[Movie Awards] ' + provider + ' ' + model + ' failed: ' + (error?.message || 'unknown error'));
+    }
+  }
+  return { status: 'error', data: [], message: 'All AI models failed. ' + errors.join(' | ').slice(0, 900) };
+}
+
+export default { fetchWikipediaAwardsFallback, fetchSerpAwardsFallback, fetchAiAwards };
