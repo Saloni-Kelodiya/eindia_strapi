@@ -14,6 +14,15 @@ export default {
       Component: () => import('./pages/AiWriter'),
       permissions: [],
     });
+
+    // Celebrity profiles: name → verified research → draft celebrities-profile entry
+    app.addMenuLink({
+      to: 'celebrity-writer',
+      icon: Feather,
+      intlLabel: { id: 'celebrity-writer.menu', defaultMessage: 'Celebrity Profiles' },
+      Component: () => import('./pages/CelebrityWriter'),
+      permissions: [],
+    });
   },
   bootstrap() {},
 };

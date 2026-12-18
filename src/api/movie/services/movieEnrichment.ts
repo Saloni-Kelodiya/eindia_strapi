@@ -15,6 +15,13 @@ const MAX_REVIEWS = 10;
 const IMAGE_CONCURRENCY = Math.max(1, Number(process.env.IMAGE_CONCURRENCY) || 4);
 const agent = new https.Agent({ keepAlive: true, family: 4 });
 
+/** Movies this service is writing right now; the lifecycle ignores these updates (no loops). */
+export const selfWrites = new Set<string>();
+async function writeMovie(documents: any, documentId: string, data: AnyRecord) {
+  selfWrites.add(documentId);
+  try { await documents.update({ documentId, data }); } finally { selfWrites.delete(documentId); }
+}
+
 function clean(value: unknown): string | null {
   if (value === null || value === undefined) return null;
   const s = String(value).trim();
@@ -151,6 +158,19 @@ async function findCelebrity(name: string): Promise<string | null> {
       .findMany({ filters: { name: { $eqi: name } }, limit: 1 });
     return result?.[0]?.documentId ?? null;
   } catch { return null; }
+}
+
+/** Slug must be unique across movies (publish fails otherwise): add the year, then a number. */
+async function freeSlug(base: string, year: string | undefined, documentId: string): Promise<string> {
+  const taken = async (value: string) => {
+    const rows = await (strapi as any).documents(UID).findMany({ filters: { slug: value, documentId: { $ne: documentId } }, fields: ['slug'], limit: 1 });
+    return rows.length > 0;
+  };
+  if (!base || !(await taken(base))) return base;
+  const withYear = year ? `${base}-${year}` : base;
+  if (year && !(await taken(withYear))) return withYear;
+  for (let i = 2; i < 50; i++) if (!(await taken(`${withYear}-${i}`))) return `${withYear}-${i}`;
+  return `${withYear}-${documentId.slice(0, 6)}`;
 }
 
 async function identifyTmdb(movie: AnyRecord): Promise<{ id: string | null; data: AnyRecord | null; status: string; message?: string }> {
@@ -319,10 +339,8 @@ async function enrichAwardsWithoutTmdb(
     },
   };
 
-  await documents.update({
-    documentId,
-    data: { ...(awardChanged ? { award: merged } : {}), enrichment_sources: diagnostics, enrichment_status: 'partial' },
-  });
+  await writeMovie(documents, documentId,
+    { ...(awardChanged ? { award: merged } : {}), enrichment_sources: diagnostics, last_enriched_at: new Date().toISOString(), enrichment_status: 'partial' });
 
   return {
     documentId,
@@ -391,7 +409,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
   fill('tmdb_id', tmdb.id, 'tmdb');
   fill('imdb_id', imdbId, 'tmdb_external_ids');
   fill('title', clean(details.title) || clean(details.original_title), 'tmdb');
-  fill('slug', slug(clean(details.title) || clean(details.original_title) || movie.title), 'tmdb');
+  if (!clean(movie.slug)) fill('slug', await freeSlug(slug(clean(details.title) || clean(details.original_title) || movie.title), clean(details.release_date)?.slice(0, 4), documentId), 'tmdb');
   fill('releaseDate', dateOnly(details.release_date) || dateOnly(omdbData.Released), 'tmdb/omdb');
   fill('duration', details.runtime ? `${details.runtime} min` : clean(omdbData.Runtime), 'tmdb/omdb');
   fill('country', (details.production_countries || []).map((x: any) => x.name).filter(Boolean).join(', ') || clean(omdbData.Country), 'tmdb/omdb');
@@ -589,9 +607,10 @@ export async function enrichMovieByDocumentId(documentId: string) {
   };
   data.enrichment_sources = providerResults;
   data.last_enriched_at = new Date().toISOString();
-  data.enrichment_status = Object.keys(sources).length >= 5 ? 'completed' : 'partial';
+  // TMDB matched = completed. (Counting newly filled fields made every re-run "partial".)
+  data.enrichment_status = 'completed';
 
-  await documents.update({ documentId, data });
+  await writeMovie(documents, documentId, data);
   return {
     documentId, status: data.enrichment_status, tmdbId: tmdb.id, imdbId,
     updatedFields: Object.keys(data).filter((k) => !['enrichment_sources', 'last_enriched_at', 'enrichment_status'].includes(k)),

@@ -1,0 +1,741 @@
+"""Movie automation: POST /movie-writer
+
+Same approach as celebrity.py:
+  1. TMDB first (free API): details, cast, crew, trailer, certification, OTT (India), poster, backdrop.
+  2. If TMDB fails or does not know the film: Wikidata (release date, runtime, genres, languages, country,
+     director/writer/producer/music/DoP/editor, cast, poster) + the film's Wikipedia article and poster.
+  3. OMDb (optional, needs OMDB_API_KEY + IMDb ID): runtime / release date / genre / cast names, gaps only.
+  4. At most 2 web searches (Serper/SerpAPI) for box office and OTT.
+  5. AI (cheapest OpenAI nano) pass 1 fills ONLY gaps from those sources; pass 2 writes the description,
+     meta description and FAQs from the collected facts. Nothing is taken from AI memory.
+  6. Awards: movie_awards.find_awards (Wikipedia tables + official IIFA pages only).
+
+Returns data for the Movie schema; Strapi (src/api/movie/services/ai-movie.ts) saves it as a DRAFT.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import time
+from datetime import date
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, Header, Request
+from fastapi.responses import JSONResponse
+
+import celebrity as cel
+import movie_awards as ma
+
+log = logging.getLogger("movie")
+router = APIRouter()
+
+MAX_SEARCHES = 2            # rule: at most 4; movies need 2 (box office, OTT/cast)
+PAGES_TO_READ = 3
+PAGE_CHARS = 6000
+WIKI_ARTICLE_CHARS = 30000
+MAX_CAST = 30
+MAX_CREW = 20
+TOTAL_BUDGET_SECONDS = 600
+IMG = "https://image.tmdb.org/t/p/"
+
+CREW_ROLES = ("Director", "Producer", "Writer", "Music Director", "Cinematographer", "Editor")
+JOB_ROLE = {"director": "Director", "producer": "Producer", "writer": "Writer", "screenplay": "Writer",
+            "story": "Writer", "dialogue": "Writer", "original music composer": "Music Director",
+            "music": "Music Director", "music director": "Music Director", "composer": "Music Director",
+            "director of photography": "Cinematographer", "cinematography": "Cinematographer",
+            "editor": "Editor"}
+PLATFORMS = ('Theaters', 'Netflix', 'Amazon Prime', 'JioHotstar', 'Zee5', 'SonyLiv', 'YouTube', 'Amazon Prime Video',
+             'Disney+', 'Max', 'Hulu', 'Apple TV+', 'Paramount+', 'Peacock', 'MX Player', 'Crunchyroll', 'BBC iPlayer',
+             'Tubi', 'Pluto TV', 'Discovery+', 'Viki', 'Rakuten TV', 'The Roku Channel', 'Freevee', 'ITVX', 'MUBI',
+             'Aha', 'Hoichoi', 'Sun NXT', 'Lionsgate Play', 'ALTBalaji', 'Eros Now', 'ShemarooMe', 'ManoramaMAX',
+             'Chaupal', 'Stage', 'Ullu')
+PLATFORM_ALIAS = {"amazon prime video": "Amazon Prime Video", "amazon video": "Amazon Prime Video",
+                  "prime video": "Amazon Prime Video", "amazon prime": "Amazon Prime Video",
+                  "jiohotstar": "JioHotstar", "hotstar": "JioHotstar", "disney+ hotstar": "JioHotstar",
+                  "jiocinema": "JioHotstar", "zee5": "Zee5", "sonyliv": "SonyLiv", "sony liv": "SonyLiv",
+                  "netflix": "Netflix", "netflix basic with ads": "Netflix", "youtube": "YouTube",
+                  "apple tv": "Apple TV+", "apple tv+": "Apple TV+", "mx player": "MX Player",
+                  "amazon mx player": "MX Player", "sun nxt": "Sun NXT", "aha": "Aha", "hoichoi": "Hoichoi",
+                  "lionsgate play": "Lionsgate Play", "mubi": "MUBI", "eros now": "Eros Now",
+                  "shemaroome": "ShemarooMe", "manoramamax": "ManoramaMAX", "chaupal": "Chaupal",
+                  "stage": "Stage", "ullu": "Ullu", "altbalaji": "ALTBalaji", "theatres": "Theaters",
+                  "theaters": "Theaters", "theatrical": "Theaters", "cinemas": "Theaters"}
+VERDICTS = {"blockbuster": "Blockbuster", "all time blockbuster": "Blockbuster", "superhit": "Superhit",
+            "super hit": "Superhit", "hit": "Hit", "semi hit": "Hit", "average": "Average", "above average": "Average",
+            "below average": "Average", "flop": "Flop", "disaster": "Flop"}
+UNRELEASED = {"Planned", "In Production", "Post Production", "Rumored"}
+
+SYSTEM = ("You extract film facts for an Indian entertainment site. Use ONLY the sources given in the message. "
+          "Never use your own memory. If a value is not written in the sources, leave it empty. Return JSON only.")
+
+FACTS_PROMPT = """Film: __TITLE__ (__YEAR__). Today: __TODAY__.
+Known facts (already verified, do NOT change them):
+__KNOWN__
+
+Fill ONLY these missing items, from the sources below: __MISSING__
+
+Return JSON with exactly these keys (empty string / empty list when the sources do not state it):
+{
+ "releaseDate": "YYYY-MM-DD (India theatrical release if stated)",
+ "duration": "runtime as stated, e.g. 154 minutes",
+ "country": "country of origin",
+ "certification": "Indian CBFC certificate only (U, UA, U/A 7+, U/A 13+, U/A 16+, A, S)",
+ "genres": ["Action", "Drama"],
+ "languages": ["Hindi"],
+ "cast": [{"actor_name": "", "characterName": ""}],
+ "crew": [{"name": "", "role": "Director | Producer | Writer | Music Director | Cinematographer | Editor"}],
+ "boxOffice": {"budget": "", "opening": "", "domestic": "", "overseas": "", "worldwideCollection": "",
+               "verdict": "Blockbuster | Superhit | Hit | Average | Flop", "description": ""},
+ "ott": [{"platform": "Netflix", "date": "YYYY-MM-DD or empty"}]
+}
+Rules:
+- Money exactly as the source writes it, with currency and unit (e.g. "₹250 crore", "US$12 million").
+  "domestic" = India collection, "overseas" = outside India, "opening" = first-day collection.
+- "verdict" ONLY if a source calls the film one of those words; otherwise "".
+- "boxOffice.description": 1-2 sentences summarising the box office figures you found (no guesses).
+- "ott": only streaming platforms a source says the film streams / will stream on.
+- cast: in billing order, max 20. crew: only the six roles listed.
+
+SOURCES:
+__SOURCES__"""
+
+CONTENT_PROMPT = """Write the movie page text for "__TITLE__" for EntertainIndia (Indian entertainment news).
+Language: __LANGUAGE__. Use ONLY the facts below. Never invent cast, dates, numbers, reviews or awards.
+If a fact is missing, leave that topic out (do not write "unknown").
+
+FACTS:
+__FACTS__
+
+SOURCE TEXT (for plot and production details only):
+__SOURCES__
+
+Return JSON:
+{
+ "description": "Markdown, 600-900 words. Start with a 2-3 sentence introduction (title, year, language, genre, director, lead cast). Then use these ## headings, skipping any with no facts: Plot (premise only, no ending/spoilers), Cast and Characters, Production, Music, Release and Box Office, Where to Watch, Awards. Short paragraphs, factual tone.",
+ "metadescription": "130-155 characters, starts with the film title, mentions year, genre/lead cast and one hook",
+ "faqs": [{"question": "", "answer": ""}]
+}
+FAQs: 6 to 8 questions people search for (release date, cast, director, runtime, box office, OTT, certificate,
+awards), each answered in 1-2 sentences from the facts only. Skip a question when its fact is missing.
+__INSTRUCTIONS__"""
+
+
+# ---------------------------------------------------------------- helpers
+
+def _c(value: Any, limit: int | None = None) -> str:
+    return cel._clean(value, limit)
+
+
+def parse_movie_ident(value: Any) -> tuple[str, str, int | None]:
+    """'tt1234567' / imdb link -> ('imdb', id) · '12345' / TMDB link -> ('tmdb', id) ·
+    'Title (2024)' -> ('name', 'Title', 2024) · 'Title' -> ('name', 'Title', None)."""
+    v = _c(value, 200)
+    m = re.search(r"(tt\d{6,10})", v)
+    if m:
+        return "imdb", m.group(1), None
+    m = re.fullmatch(r"(?:https?://(?:www\.)?themoviedb\.org/movie/)?(\d{1,10})(?:-[^\s]*)?/?", v)
+    if m:
+        return "tmdb", m.group(1), None
+    m = re.fullmatch(r"(.+?)\s*[\(\[]?\s*((?:19|20)\d{2})\s*[\)\]]?", v)
+    if m and len(m.group(1)) > 1:
+        return "name", m.group(1).strip(" -,"), int(m.group(2))
+    return "name", v, None
+
+
+def norm(value: Any) -> str:
+    return re.sub(r"[^a-z0-9\u0900-\u097f]", "", str(value or "").lower())
+
+
+def crew_role(job: Any) -> str | None:
+    return JOB_ROLE.get(str(job or "").strip().lower())
+
+
+def platform_of(name: Any) -> str | None:
+    raw = _c(name).lower()
+    if not raw:
+        return None
+    if raw in PLATFORM_ALIAS:
+        return PLATFORM_ALIAS[raw]
+    for p in PLATFORMS:
+        if p.lower() == raw:
+            return p
+    for key, p in PLATFORM_ALIAS.items():      # "Netflix Kids", "Amazon Prime Video with Ads"
+        if raw.startswith(key):
+            return p
+    return None
+
+
+def verdict_of(value: Any) -> str | None:
+    return VERDICTS.get(re.sub(r"[^a-z ]", "", str(value or "").lower()).strip())
+
+
+def release_type(release_date: str | None, status: str | None, today: date) -> str | None:
+    if status in UNRELEASED:
+        return "upcoming"
+    if release_date:
+        return "upcoming" if release_date > today.isoformat() else "released"
+    return None
+
+
+def runtime_text(minutes: Any) -> str | None:
+    try:
+        m = int(float(minutes))
+    except (TypeError, ValueError):
+        return None
+    return f"{m} min" if m > 0 else None
+
+
+def dedupe_people(rows: list[dict], key: str) -> list[dict]:
+    seen, out = set(), []
+    for r in rows:
+        k = (norm(r.get(key)), r.get("role", ""))
+        if k[0] and k not in seen:
+            seen.add(k)
+            out.append(r)
+    return out
+
+
+# ---------------------------------------------------------------- TMDB
+
+async def tmdb_film(client: httpx.AsyncClient, kind: str, value: str, year: int | None,
+                    notes: list[str], today: date) -> dict | None:
+    if not cel.TMDB_KEY:
+        notes.append("CHECK TMDB_API_KEY is not set: using Wikidata / Wikipedia instead")
+        return None
+    try:
+        mid = None
+        if kind == "tmdb":
+            mid = int(value)
+        elif kind == "imdb":
+            found = await cel.tmdb_get(client, f"/find/{value}", external_source="imdb_id")
+            hits = (found or {}).get("movie_results") or []
+            mid = hits[0]["id"] if hits else None
+        else:
+            params: dict = {"query": value, "include_adult": "false"}
+            if year:
+                params["year"] = year
+            data = await cel.tmdb_get(client, "/search/movie", **params)
+            results = (data or {}).get("results") or []
+            exact = [r for r in results if norm(r.get("title")) == norm(value) or norm(r.get("original_title")) == norm(value)]
+            if year:
+                exact = [r for r in exact if str(r.get("release_date") or "")[:4] in (str(year), str(year - 1), str(year + 1))]
+            if exact:
+                best = max(exact, key=lambda r: r.get("popularity") or 0)
+                mid = best["id"]
+                if len(exact) > 1 and not year:
+                    others = ", ".join(f"{_c(r.get('title'))} ({str(r.get('release_date') or '?')[:4]})"
+                                       for r in exact if r is not best)[:200]
+                    notes.append(f"CHECK several films have this title ({others}); picked the most popular "
+                                 f"({str(best.get('release_date') or '?')[:4]}). Add the year, e.g. \"{value} (2024)\", or the TMDB ID if wrong.")
+        if not mid:
+            return None
+        d = await cel.tmdb_get(client, f"/movie/{mid}",
+                               append_to_response="credits,videos,release_dates,external_ids,watch/providers")
+        return tmdb_facts(d, today) if d else None
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"CHECK TMDB not reachable ({cel._err(e)}). Some Indian networks block themoviedb.org: "
+                     "used Wikidata / Wikipedia instead")
+        return None
+
+
+def tmdb_facts(d: dict, today: date) -> dict:
+    release = cel._iso_date(d.get("release_date"))
+    # Certificate: India only (a US rating is not shown on an Indian site).
+    cert = None
+    for r in (d.get("release_dates") or {}).get("results") or []:
+        if r.get("iso_3166_1") == "IN":
+            cert = next((_c(x.get("certification")) for x in r.get("release_dates") or [] if _c(x.get("certification"))), None)
+    videos = (d.get("videos") or {}).get("results") or []
+    trailer = (next((v for v in videos if v.get("site") == "YouTube" and v.get("type") == "Trailer" and v.get("official")), None)
+               or next((v for v in videos if v.get("site") == "YouTube" and v.get("type") == "Trailer"), None)
+               or next((v for v in videos if v.get("site") == "YouTube" and v.get("type") == "Teaser"), None))
+    credits = d.get("credits") or {}
+    cast = [{"actor_name": _c(p.get("name"), 200), "characterName": _c(p.get("character"), 200),
+             "tmdb_id": str(p.get("id") or ""),
+             "photo_url": f"{IMG}w185{p['profile_path']}" if p.get("profile_path") else None}
+            for p in (credits.get("cast") or [])[:MAX_CAST] if _c(p.get("name"))]
+    crew = dedupe_people([{"name": _c(p.get("name"), 200), "role": crew_role(p.get("job")),
+                           "tmdb_id": str(p.get("id") or ""),
+                           "photo_url": f"{IMG}w185{p['profile_path']}" if p.get("profile_path") else None}
+                          for p in credits.get("crew") or [] if crew_role(p.get("job")) and _c(p.get("name"))], "name")
+    crew.sort(key=lambda p: CREW_ROLES.index(p["role"]))
+    region = ((d.get("watch/providers") or {}).get("results") or {}).get("IN") or {}
+    ott, seen = [], set()
+    for group, status in (("flatrate", "subscription"), ("free", "free"), ("ads", "free"), ("rent", "rent"), ("buy", "rent")):
+        for p in region.get(group) or []:
+            plat = platform_of(p.get("provider_name"))
+            if plat and plat not in seen:
+                seen.add(plat)
+                ott.append({"platform": plat, "watch_status": status, **({"url": region["link"]} if region.get("link") else {})})
+    box = {}
+    if d.get("budget"):
+        box["budget"] = f"US${int(d['budget']):,}"
+    if d.get("revenue"):
+        box["worldwideCollection"] = f"US${int(d['revenue']):,}"
+    return {
+        "source": "TMDB", "tmdb_id": str(d.get("id") or ""),
+        "imdb_id": d.get("imdb_id") or (d.get("external_ids") or {}).get("imdb_id"),
+        "title": _c(d.get("title"), 200), "original_title": _c(d.get("original_title"), 200),
+        "releaseDate": release, "releaseType": release_type(release, d.get("status"), today),
+        "duration": runtime_text(d.get("runtime")),
+        "country": ", ".join(_c(c.get("name")) for c in d.get("production_countries") or [] if c.get("name")),
+        "overview": _c(d.get("overview"), 3000), "tagline": _c(d.get("tagline"), 300),
+        "genres": [_c(g.get("name")) for g in d.get("genres") or [] if g.get("name")],
+        "languages": [_c(l.get("english_name") or l.get("name")) for l in d.get("spoken_languages") or []
+                      if (l.get("english_name") or l.get("name"))],
+        "certification": cert, "trailer_id": trailer.get("key") if trailer else None,
+        "poster_url": f"{IMG}w780{d['poster_path']}" if d.get("poster_path") else None,
+        "backdrop_url": f"{IMG}w1280{d['backdrop_path']}" if d.get("backdrop_path") else None,
+        "cast": cast, "crew": crew[:MAX_CREW], "where_to_watch": ott, "boxOffice": box,
+        "url": f"https://www.themoviedb.org/movie/{d.get('id')}",
+    }
+
+
+# ---------------------------------------------------------------- Wikidata (backup)
+
+WD_CREW = {"P57": "Director", "P162": "Producer", "P58": "Writer", "P86": "Music Director",
+           "P344": "Cinematographer", "P1040": "Editor"}
+
+
+def _genre_label(label: str) -> str:
+    text = re.sub(r"\s+(film|movie|cinema)$", "", label.strip(), flags=re.I)
+    return text[:1].upper() + text[1:] if text else ""
+
+
+async def wikidata_film_qid(client: httpx.AsyncClient, kind: str, value: str, wiki_title: str | None) -> str | None:
+    if kind in ("imdb", "tmdb"):
+        prop = "P345" if kind == "imdb" else "P4947"
+        hits = ((await cel._wd(client, cel.WD_API, action="query", list="search",
+                               srsearch=f"haswbstatement:{prop}={value}")).get("query") or {}).get("search") or []
+        return hits[0]["title"] if hits else None
+    if wiki_title:
+        ents = (await cel._wd(client, cel.WD_API, action="wbgetentities", sites="enwiki", titles=wiki_title,
+                              props="info")).get("entities") or {}
+        return next((q for q in ents if q.startswith("Q")), None)
+    return None
+
+
+async def _entities(client: httpx.AsyncClient, ids: list[str], props: str) -> dict:
+    out: dict = {}
+    for i in range(0, len(ids), 50):
+        data = await cel._wd(client, cel.WD_API, action="wbgetentities", ids="|".join(ids[i:i + 50]),
+                             props=props, languages="en")
+        out.update(data.get("entities") or {})
+    return out
+
+
+def _label(ent: dict | None) -> str:
+    return _c(((ent or {}).get("labels") or {}).get("en", {}).get("value"))
+
+
+async def wikidata_film(client: httpx.AsyncClient, qid: str, today: date) -> dict | None:
+    film = (await _entities(client, [qid], "claims|labels|sitelinks")).get(qid)
+    if not film:
+        return None
+    claims = film.get("claims") or {}
+    cast_rows = []
+    for c in claims.get("P161", []):
+        pid = (((c.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}).get("id")
+        q = c.get("qualifiers") or {}
+        role_q = next((((x.get("datavalue") or {}).get("value") or {}).get("id") for x in q.get("P453", [])), None)
+        role_t = next((((x.get("datavalue") or {}).get("value") or {}).get("text") for x in q.get("P4633", [])), None)
+        if pid:
+            cast_rows.append((pid, role_q, role_t))
+    crew_rows = [(pid, role) for prop, role in WD_CREW.items() for pid in cel._claim(film, prop)]
+    ref = list(dict.fromkeys([p for p, _, _ in cast_rows] + [r for _, r, _ in cast_rows if r] + [p for p, _ in crew_rows]
+                             + cel._claim(film, "P136") + cel._claim(film, "P364") + cel._claim(film, "P495")))
+    ents = await _entities(client, ref, "labels|claims") if ref else {}
+
+    def person(pid: str) -> tuple[str, str, str | None]:
+        e = ents.get(pid) or {}
+        photo = cel._claim(e, "P18")
+        tmdb = (cel._claim(e, "P4985") or [""])[0]
+        return _label(e), str(tmdb), cel._commons_file_url(photo[0], 300) if photo else None
+
+    cast = []
+    for pid, role_q, role_t in cast_rows[:MAX_CAST]:
+        name, tmdb, photo = person(pid)
+        if name and not re.fullmatch(r"Q\d+", name):
+            cast.append({"actor_name": name, "characterName": _c(role_t) or _label(ents.get(role_q)) if role_q or role_t else "",
+                         "tmdb_id": tmdb, "photo_url": photo})
+    crew = []
+    for pid, role in crew_rows:
+        name, tmdb, photo = person(pid)
+        if name and not re.fullmatch(r"Q\d+", name):
+            crew.append({"name": name, "role": role, "tmdb_id": tmdb, "photo_url": photo})
+
+    dates = sorted(d for d in cel._claim(film, "P577") if d and not d.endswith("-00") and not d.endswith("-01-01"))
+    dates = dates or sorted(d for d in cel._claim(film, "P577") if d)
+    release = dates[0] if dates and cel._iso_date(dates[0]) else None
+    minutes = None
+    for v in cel._claim(film, "P2047"):
+        amount, _, unit = str(v).partition("|")
+        try:
+            minutes = float(amount) * (60 if unit == "Q25235" else 1)
+        except ValueError:
+            pass
+    poster = (cel._claim(film, "P3383") or [None])[0]
+    imdb = (cel._claim(film, "P345") or [None])[0]
+    tmdb_film_id = (cel._claim(film, "P4947") or [""])[0]
+    wiki_title = ((film.get("sitelinks") or {}).get("enwiki") or {}).get("title")
+    return {
+        "source": "Wikidata", "qid": qid, "tmdb_id": str(tmdb_film_id or ""), "imdb_id": imdb,
+        "title": _label(film), "original_title": "", "releaseDate": release,
+        "releaseType": release_type(release, None, today), "duration": runtime_text(minutes),
+        "country": ", ".join(x for x in (_label(ents.get(q)) for q in cel._claim(film, "P495")) if x),
+        "overview": "", "tagline": "",
+        "genres": [g for g in (_genre_label(_label(ents.get(q))) for q in cel._claim(film, "P136")) if g and not re.fullmatch(r"Q\d+", g)],
+        "languages": [l for l in (_label(ents.get(q)) for q in cel._claim(film, "P364")) if l],
+        "certification": None, "trailer_id": None,
+        "poster_url": cel._commons_file_url(poster, 780) if poster else None, "backdrop_url": None,
+        "cast": dedupe_people(cast, "actor_name"), "crew": dedupe_people(crew, "name")[:MAX_CREW],
+        "where_to_watch": [], "boxOffice": {}, "wiki_title": wiki_title,
+        "url": f"https://www.wikidata.org/wiki/{qid}",
+    }
+
+
+# ---------------------------------------------------------------- Wikipedia
+
+async def wiki_film(client: httpx.AsyncClient, title: str, year: int | None, page: str | None = None) -> dict:
+    """The film's English Wikipedia article: plain text, infobox wikitext and the poster."""
+    page = page or await ma.find_film_page(client, title, year)
+    if not page:
+        return {}
+    data = await cel._wd(client, "https://en.wikipedia.org/w/api.php", action="query", prop="extracts|pageimages",
+                         explaintext=1, piprop="original|thumbnail", pithumbsize=780, titles=page, redirects=1,
+                         formatversion=2)
+    pg = next(iter((data.get("query") or {}).get("pages") or []), {}) or {}
+    if pg.get("missing"):
+        return {}
+    infobox = ""
+    lead = await ma._wikitext(client, pg.get("title") or page, 0)
+    m = re.search(r"\{\{\s*Infobox film.*?\n\}\}", lead, re.S | re.I)
+    if m:
+        infobox = m.group(0)[:6000]
+    poster = (pg.get("thumbnail") or {}).get("source") or (pg.get("original") or {}).get("source")
+    real = pg.get("title") or page
+    return {"title": real, "url": "https://en.wikipedia.org/wiki/" + real.replace(" ", "_"),
+            "text": _c(pg.get("extract"), WIKI_ARTICLE_CHARS), "infobox": infobox, "poster_url": poster}
+
+
+# ---------------------------------------------------------------- OMDb (optional)
+
+async def omdb_film(client: httpx.AsyncClient, imdb_id: str | None) -> dict:
+    if not ma.OMDB_KEY or not imdb_id:
+        return {}
+    try:
+        r = await client.get("https://www.omdbapi.com/", params={"i": imdb_id, "apikey": ma.OMDB_KEY, "plot": "full"},
+                             timeout=15)
+        d = r.json() if r.status_code == 200 else {}
+    except Exception:  # noqa: BLE001
+        return {}
+    if d.get("Response") != "True":
+        return {}
+    val = lambda k: None if d.get(k) in (None, "", "N/A") else d.get(k)  # noqa: E731
+    minutes = re.match(r"(\d+)", val("Runtime") or "")
+    rel = None
+    try:
+        from datetime import datetime
+        rel = datetime.strptime(val("Released") or "", "%d %b %Y").date().isoformat()
+    except ValueError:
+        pass
+    return {"duration": runtime_text(minutes.group(1)) if minutes else None, "releaseDate": rel,
+            "genres": [g.strip() for g in (val("Genre") or "").split(",") if g.strip()],
+            "languages": [g.strip() for g in (val("Language") or "").split(",") if g.strip()],
+            "country": val("Country"), "plot": val("Plot"),
+            "cast": [{"actor_name": a.strip(), "characterName": "", "tmdb_id": "", "photo_url": None}
+                     for a in (val("Actors") or "").split(",") if a.strip()],
+            "crew": [{"name": a.strip(), "role": "Director", "tmdb_id": "", "photo_url": None}
+                     for a in (val("Director") or "").split(",") if a.strip()],
+            "url": f"https://www.imdb.com/title/{imdb_id}/"}
+
+
+# ---------------------------------------------------------------- merge + checks
+
+EMPTY_FACTS = {"source": None, "tmdb_id": "", "imdb_id": None, "title": "", "original_title": "", "releaseDate": None,
+               "releaseType": None, "duration": None, "country": "", "overview": "", "tagline": "", "genres": [],
+               "languages": [], "certification": None, "trailer_id": None, "poster_url": None, "backdrop_url": None,
+               "cast": [], "crew": [], "where_to_watch": [], "boxOffice": {}, "url": None}
+
+
+def fill_gaps(base: dict, extra: dict | None) -> dict:
+    """Copy values from extra only where base is empty."""
+    out = dict(base)
+    for k, v in (extra or {}).items():
+        if v in (None, "", [], {}):
+            continue
+        if out.get(k) in (None, "", [], {}):
+            out[k] = v
+    return out
+
+
+def missing_items(f: dict) -> list[str]:
+    miss = [k for k in ("releaseDate", "duration", "country", "certification", "genres", "languages", "cast", "crew")
+            if not f.get(k)]
+    box = f.get("boxOffice") or {}
+    if not box.get("domestic") or not box.get("worldwideCollection") or not box.get("verdict"):
+        miss.append("boxOffice")
+    if not f.get("where_to_watch"):
+        miss.append("ott")
+    return miss
+
+
+def apply_ai_facts(f: dict, ai: dict, today: date, notes: list[str]) -> dict:
+    out = dict(f)
+    if not out.get("releaseDate") and cel._iso_date(ai.get("releaseDate")):
+        out["releaseDate"] = ai["releaseDate"]
+    for k in ("duration", "country"):
+        if not out.get(k) and _c(ai.get(k)):
+            out[k] = _c(ai.get(k), 100)
+    cert = _c(ai.get("certification"), 20)
+    if not out.get("certification") and re.fullmatch(r"(U|UA|U/A( \d+\+)?|A|S|UA \d+\+)", cert or ""):
+        out["certification"] = cert
+    for k in ("genres", "languages"):
+        if not out.get(k):
+            out[k] = [_c(x, 60) for x in ai.get(k) or [] if isinstance(x, str) and _c(x)][:8]
+    if not out.get("cast"):
+        out["cast"] = [{"actor_name": _c(p.get("actor_name"), 200), "characterName": _c(p.get("characterName"), 200),
+                        "tmdb_id": "", "photo_url": None}
+                       for p in ai.get("cast") or [] if isinstance(p, dict) and _c(p.get("actor_name"))][:20]
+    if not out.get("crew"):
+        out["crew"] = [{"name": _c(p.get("name"), 200), "role": p.get("role"), "tmdb_id": "", "photo_url": None}
+                       for p in ai.get("crew") or [] if isinstance(p, dict) and _c(p.get("name")) and p.get("role") in CREW_ROLES]
+    box_ai = ai.get("boxOffice") if isinstance(ai.get("boxOffice"), dict) else {}
+    box = dict(out.get("boxOffice") or {})
+    for k in ("budget", "opening", "domestic", "overseas", "worldwideCollection", "description"):
+        v = _c(box_ai.get(k), 300 if k == "description" else 120)
+        # Rupee figures from Indian sources beat TMDB's US$ numbers for Indian films.
+        if v and (not box.get(k) or (str(box.get(k)).startswith("US$") and "₹" in v)):
+            box[k] = v
+    verdict = verdict_of(box_ai.get("verdict"))
+    if verdict and not box.get("verdict"):
+        box["verdict"] = verdict
+    elif _c(box_ai.get("verdict")) and not verdict:
+        notes.append(f"CHECK box-office verdict \"{_c(box_ai.get('verdict'), 40)}\" is not one of Blockbuster/Superhit/Hit/Average/Flop: left empty")
+    out["boxOffice"] = box
+    if not out.get("where_to_watch"):
+        rows, seen = [], set()
+        for o in ai.get("ott") or []:
+            plat = platform_of((o or {}).get("platform")) if isinstance(o, dict) else None
+            if plat and plat not in seen:
+                seen.add(plat)
+                rows.append({"platform": plat, "watch_status": "subscription"})
+        out["where_to_watch"] = rows
+    if not out.get("releaseType"):
+        out["releaseType"] = release_type(out.get("releaseDate"), None, today)
+    return out
+
+
+def brief(f: dict) -> str:
+    keep = {k: f.get(k) for k in ("title", "releaseDate", "releaseType", "duration", "country", "certification",
+                                  "genres", "languages", "boxOffice", "where_to_watch")}
+    keep["cast"] = [f"{p['actor_name']} as {p['characterName']}" if p.get("characterName") else p["actor_name"]
+                    for p in (f.get("cast") or [])[:15]]
+    keep["crew"] = [f"{p['role']}: {p['name']}" for p in f.get("crew") or []]
+    keep["overview"] = f.get("overview")
+    keep["tagline"] = f.get("tagline")
+    import json
+    return json.dumps({k: v for k, v in keep.items() if v not in (None, "", [], {})}, ensure_ascii=False)
+
+
+def meta_ok(text: Any, title: str) -> str | None:
+    t = _c(text, 160)
+    if not t:
+        return None
+    if not norm(t).startswith(norm(title)[:20]):
+        t = f"{title}: {t}"
+    if len(t) > 160:
+        t = t[:157].rsplit(" ", 1)[0].rstrip(",;:-") + "…"
+    return t
+
+
+def clean_faqs(items: Any) -> list[dict]:
+    out = []
+    for q in items or []:
+        if isinstance(q, dict) and _c(q.get("question")) and _c(q.get("answer")):
+            out.append({"question": _c(q["question"], 250), "answer": _c(q["answer"], 1500)})
+    return out[:8]
+
+
+def queries_for(title: str, year: int | None, have_basics: bool) -> list[str]:
+    y = f" {year}" if year else ""
+    qs = [f"{title}{y} film box office collection worldwide verdict"]
+    qs.append(f"{title}{y} film OTT release platform streaming" if have_basics
+              else f"{title}{y} film cast director release date runtime OTT")
+    return qs[:MAX_SEARCHES]
+
+
+# ---------------------------------------------------------------- pipeline
+
+async def write_movie(name: str, language: str, instructions: str = "", with_awards: bool = True) -> dict:
+    started = time.monotonic()
+    today = date.today()
+    notes: list[str] = []
+    kind, value, year = parse_movie_ident(name)
+    cel.PROBLEMS.clear()
+    report: dict = {"searches": 0, "sources": []}
+
+    async with httpx.AsyncClient(follow_redirects=True) as client:
+        # 1) TMDB
+        facts = await tmdb_film(client, kind, value, year, notes, today)
+        title = (facts or {}).get("title") or (value if kind == "name" else "")
+        film_year = year or int(str((facts or {}).get("releaseDate") or "0")[:4] or 0) or None
+
+        # 2) Wikipedia article (always: plot, production, box office text) + Wikidata backup
+        wd = None
+        wiki: dict = {}
+        try:
+            if not facts:
+                qid = await wikidata_film_qid(client, kind, value, None)
+                if not qid and title:
+                    page = await ma.find_film_page(client, title, film_year)
+                    qid = await wikidata_film_qid(client, "name", title, page) if page else None
+                if qid:
+                    wd = await wikidata_film(client, qid, today)
+                if wd:
+                    notes.append("Data from Wikidata + Wikipedia (TMDB did not return this film)")
+                    title = title or wd["title"]
+                    film_year = film_year or int(str(wd.get("releaseDate") or "0")[:4] or 0) or None
+            if title:
+                wiki = await wiki_film(client, title, film_year, (wd or {}).get("wiki_title"))
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"CHECK Wikipedia/Wikidata not reachable ({cel._err(e)})")
+        if not facts and not wd and not wiki:
+            return {"ok": False, "error": f"Film not found on TMDB, Wikidata or Wikipedia: \"{name}\". "
+                                          "Try \"Title (year)\", the IMDb ID (tt…) or the TMDB ID."}
+        f = fill_gaps(EMPTY_FACTS, facts or wd)
+        f["title"] = f.get("title") or (wiki.get("title", "").split(" (")[0]) or title
+        if not f.get("poster_url") and wiki.get("poster_url"):
+            f["poster_url"] = wiki["poster_url"]
+        if facts and not facts.get("cast"):
+            f = fill_gaps(f, wd)
+
+        # 3) OMDb gaps
+        omdb = await omdb_film(client, f.get("imdb_id"))
+        if omdb:
+            f = fill_gaps(f, {k: v for k, v in omdb.items() if k not in ("plot", "url")})
+            if not f.get("overview") and omdb.get("plot"):
+                f["overview"] = _c(omdb["plot"], 3000)
+            report["sources"].append(omdb["url"])
+
+        # 4) web search for box office / OTT (and basics when TMDB failed)
+        sources: list[dict] = []
+        if wiki:
+            sources.append({"title": "Wikipedia", "url": wiki["url"],
+                            "text": (("INFOBOX:\n" + wiki["infobox"] + "\n\n") if wiki.get("infobox") else "") + wiki["text"]})
+        miss = missing_items(f)
+        if miss:
+            urls: list[str] = []
+            for q in queries_for(f["title"], film_year, bool(facts or wd)):
+                hits = await cel.search(client, q)
+                report["searches"] += 1
+                for h in hits:
+                    u = h.get("url") or ""
+                    if u and not cel._is_blocked(u) and "wikipedia.org" not in u and u not in urls:
+                        urls.append(u)
+            pages = await asyncio.gather(*(cel.read_page(client, u, PAGE_CHARS) for u in urls[:PAGES_TO_READ + 2]))
+            for u, text in zip(urls, pages):
+                if text and len(sources) < PAGES_TO_READ + 1:
+                    sources.append({"title": u.split("/")[2], "url": u, "text": text})
+
+        # 5) AI pass 1: gaps only, from sources
+        if miss and sources and cel.OPENAI_API_KEY:
+            src_text = "\n\n".join(f"[{s['title']}] {s['url']}\n{s['text'][:14000]}" for s in sources)
+            prompt = (FACTS_PROMPT.replace("__TITLE__", f["title"]).replace("__YEAR__", str(film_year or "year unknown"))
+                      .replace("__TODAY__", today.isoformat()).replace("__KNOWN__", brief(f))
+                      .replace("__MISSING__", ", ".join(miss)).replace("__SOURCES__", src_text))
+            try:
+                ai = await cel.openai_json(client, SYSTEM, prompt)
+                f = apply_ai_facts(f, ai if isinstance(ai, dict) else {}, today, notes)
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"CHECK AI facts pass failed ({cel._err(e)}): only TMDB/Wikidata values were used")
+        elif miss and not cel.OPENAI_API_KEY:
+            notes.append("CHECK OPENAI_API_KEY is not set: gaps were not filled and no description was written")
+        report["sources"] = ([f["url"]] if f.get("url") else []) + [s["url"] for s in sources] + report["sources"]
+        report["searches_log"] = list(cel.PROBLEMS)
+
+        # 6) AI pass 2: description, meta description, FAQs
+        content: dict = {}
+        if cel.OPENAI_API_KEY:
+            src_text = "\n\n".join(f"[{s['title']}] {s['text'][:9000]}" for s in sources[:3])
+            prompt = (CONTENT_PROMPT.replace("__TITLE__", f["title"])
+                      .replace("__LANGUAGE__", "Hindi (Devanagari script)" if language == "hi" else "English")
+                      .replace("__FACTS__", brief(f)).replace("__SOURCES__", src_text or "(none)")
+                      .replace("__INSTRUCTIONS__", f"Editor instructions: {instructions}" if instructions else ""))
+            try:
+                content = await cel.openai_json(client, SYSTEM, prompt)
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"CHECK description not written: AI failed ({cel._err(e)})")
+        description = _c(content.get("description")) and str(content.get("description")).strip()
+        if not description and f.get("overview"):
+            description = f["overview"]
+            notes.append("CHECK description = TMDB overview only (AI description not available)")
+
+    # 7) awards (Wikipedia tables + official IIFA pages only)
+    awards: list[dict] = []
+    if with_awards and f.get("title"):
+        try:
+            res = await ma.find_awards(f["title"], film_year, f.get("tmdb_id") or None, [], instructions)
+            awards = res.get("award") or []
+            notes += [f"Awards: {n}" for n in (res.get("notes") or [])[:6]]
+            report["sources"] += [u for u in (res.get("report") or {}).get("sources", []) if u not in report["sources"]]
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"CHECK awards not fetched ({cel._err(e)}); use the Movie Awards page later")
+
+    notes += [f"CHECK {p}" for p in report.pop("searches_log", []) if f"CHECK {p}" not in notes]
+    box = {k: v for k, v in (f.get("boxOffice") or {}).items() if v}
+    fields = {
+        "title": f["title"],
+        "releaseDate": f.get("releaseDate"),
+        "releaseType": f.get("releaseType"),
+        "duration": f.get("duration"),
+        "country": f.get("country") or None,
+        "trailer_id": f.get("trailer_id"),
+        "description": description or None,
+        "metadescription": meta_ok(content.get("metadescription"), f["title"]),
+        "faqs": clean_faqs(content.get("faqs")),
+        "boxOffice": [box] if box else [],
+        "where_to_watch": f.get("where_to_watch") or [],
+        "award": awards,
+        "language": "hi" if language == "hi" else "en",
+    }
+    for k, label in (("releaseDate", "release date"), ("poster_url", "poster"), ("cast", "cast"),
+                     ("trailer_id", "trailer"), ("certification", "certificate")):
+        if not (fields.get(k) if k in fields else f.get(k)):
+            notes.append(f"MISSING {label}: not found in TMDB / Wikidata / Wikipedia / sources")
+    report["seconds"] = round(time.monotonic() - started, 1)
+    report["source"] = f.get("source") or "Wikipedia"
+    return {
+        "ok": True, "fields": fields, "tmdb_id": f.get("tmdb_id") or None, "imdb_id": f.get("imdb_id"),
+        "media": {"poster_url": f.get("poster_url"), "backdrop_url": f.get("backdrop_url")},
+        "genres": f.get("genres") or [], "languages": f.get("languages") or [],
+        "release_year": str(f.get("releaseDate") or "")[:4] or (str(film_year) if film_year else None),
+        "age_rating": f.get("certification"),
+        "cast": f.get("cast") or [], "crew": f.get("crew") or [],
+        "notes": notes, "report": report,
+    }
+
+
+@router.post("/movie-writer")
+async def movie_writer(request: Request, x_ai_writer_secret: str = Header(default="")):
+    if not cel.AI_WRITER_SECRET or x_ai_writer_secret != cel.AI_WRITER_SECRET:
+        return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
+    body = await request.json()
+    name = _c(body.get("name") or body.get("title") or body.get("tmdb_id") or body.get("imdb_id"), 200)
+    if not name:
+        return JSONResponse({"ok": False, "error": "title, IMDb ID or TMDB ID is required"}, status_code=400)
+    try:
+        result = await asyncio.wait_for(
+            write_movie(name, "hi" if str(body.get("language") or "").lower() in ("hi", "hindi") else "en", str(body.get("instructions") or ""),
+                        body.get("awards") is not False),
+            timeout=TOTAL_BUDGET_SECONDS)
+    except asyncio.TimeoutError:
+        return JSONResponse({"ok": False, "error": "timed out"}, status_code=504)
+    except Exception as e:  # noqa: BLE001
+        log.exception("[movie] failed")
+        return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=502)
+    if not result.get("ok"):
+        return JSONResponse(result, status_code=404)
+    return result

@@ -117,7 +117,9 @@ gemini = genai.Client(
 ) if GEMINI_API_KEY else None
 log = logging.getLogger("uvicorn.error")  # shows up in the uvicorn terminal
 app = FastAPI(title="Strapi AI Article Writer")
-
+# Celebrity profiles (celebrity.py): POST /celebrity-profile-writer
+from celebrity import router as celebrity_router  # noqa: E402
+app.include_router(celebrity_router)
 
 class WriterError(Exception):
     """An error with a message meant for the Strapi admin."""
@@ -2498,7 +2500,7 @@ def save_report(report: dict) -> None:
 
 # Code version = hash of the files that shape the writing. Strapi compares it with the files on disk and
 # replaces an old writer that is still running (so a code / rules update always takes effect).
-CODE_FILES = ["main.py", "rules.md", "brand.md"]
+CODE_FILES = ["main.py", "rules.md", "brand.md", "celebrity.py"]
 
 
 def code_version() -> str:

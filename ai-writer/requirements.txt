@@ -4,4 +4,3 @@ httpx
 beautifulsoup4
 google-genai
 python-dotenv
-tzdata
