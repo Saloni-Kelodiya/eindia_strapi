@@ -4,7 +4,7 @@ import path from 'path';
 import https from 'https';
 import axios from 'axios';
 import { generateMovieSeo } from './movieSeo';
-import { fetchGeminiAwards, fetchSerpAwardsFallback, fetchWikipediaAwardsFallback, geminiAwardsMode } from './movieAwards';
+import { aiAwardsMode, fetchAiAwards, fetchSerpAwardsFallback, fetchWikipediaAwardsFallback } from './movieAwards';
 
 const UID = 'api::movie.movie';
 type AnyRecord = Record<string, any>;
@@ -246,17 +246,17 @@ function mergeUnique(existing: any[], incoming: any[], keyFn: (x: any) => string
   return [...map.values()];
 }
 
-/** Runs the Gemini awards step (celebrity-style) when the mode allows it. */
-async function maybeGeminiAwards(
+/** Runs the AI awards step (OpenAI first, Gemini backup) when the mode allows it. */
+async function maybeAiAwards(
   wikipediaRows: number,
-  movie: Parameters<typeof fetchGeminiAwards>[0],
+  movie: Parameters<typeof fetchAiAwards>[0],
 ): Promise<{ status: string; data: any[]; message?: string }> {
-  const mode = geminiAwardsMode();
-  if (mode === 'off') return { status: 'disabled', data: [], message: 'MOVIE_AWARDS_GEMINI=off' };
+  const mode = aiAwardsMode();
+  if (mode === 'off') return { status: 'disabled', data: [], message: 'MOVIE_AWARDS_AI=off' };
   if (mode === 'fallback' && wikipediaRows > 0) {
     return { status: 'skipped', data: [], message: 'Wikipedia table already returned awards.' };
   }
-  return fetchGeminiAwards(movie);
+  return fetchAiAwards(movie);
 }
 
 /**
@@ -275,7 +275,7 @@ async function enrichAwardsWithoutTmdb(
     fetchWikidataAwards(clean(movie.imdb_id), movieTitle),
     fetchWikipediaAwardsFallback({ title: clean(movie.title), releaseDate: clean(movie.releaseDate) }),
   ]);
-  const geminiAwards = await maybeGeminiAwards(wikipediaAwards.data?.length || 0, {
+  const aiAwards = await maybeAiAwards(wikipediaAwards.data?.length || 0, {
     title: clean(movie.title),
     releaseDate: clean(movie.releaseDate),
     imdbId: clean(movie.imdb_id),
@@ -283,7 +283,7 @@ async function enrichAwardsWithoutTmdb(
   });
 
   const existing = Array.isArray(movie.award) ? movie.award : [];
-  const incoming = [...(wikidataAwards.data || []), ...(wikipediaAwards.data || []), ...(geminiAwards.data || [])];
+  const incoming = [...(wikidataAwards.data || []), ...(wikipediaAwards.data || []), ...(aiAwards.data || [])];
   const merged = mergeUnique(existing, incoming, (award) =>
     `${normalize(award.title)}|${normalize(award.category)}|${award.year || ''}|${normalize(award.awardStatus)}|${normalize(award.name)}`,
   );
@@ -293,7 +293,7 @@ async function enrichAwardsWithoutTmdb(
     fieldSources.award = [
       wikidataAwards.data?.length ? 'wikidata_p166' : '',
       wikipediaAwards.data?.length ? 'wikipedia_table' : '',
-      geminiAwards.data?.length ? 'gemini_ai' : '',
+      (aiAwards.data?.length ? (aiAwards.data[0]?.sourceName === 'OpenAI' ? 'openai' : 'gemini_ai') : ''),
     ].filter(Boolean).join('+');
   }
 
@@ -312,10 +312,10 @@ async function enrichAwardsWithoutTmdb(
       records: wikipediaAwards.data?.length || 0,
       message: wikipediaAwards.message || null,
     },
-    gemini_awards: {
-      status: geminiAwards.status, fetched_at: new Date().toISOString(),
-      records: geminiAwards.data?.length || 0,
-      message: geminiAwards.message || null,
+    ai_awards: {
+      status: aiAwards.status, fetched_at: new Date().toISOString(),
+      records: aiAwards.data?.length || 0,
+      message: aiAwards.message || null,
     },
   };
 
@@ -327,7 +327,7 @@ async function enrichAwardsWithoutTmdb(
   return {
     documentId,
     status: 'partial',
-    sources: { tmdb: tmdbStatus, wikidataAwards: wikidataAwards.status, wikipediaAwards: wikipediaAwards.status, geminiAwards: geminiAwards.status },
+    sources: { tmdb: tmdbStatus, wikidataAwards: wikidataAwards.status, wikipediaAwards: wikipediaAwards.status, aiAwards: aiAwards.status },
     updatedFields: awardChanged ? ['award'] : [],
     message: tmdbMessage || 'TMDB details were unavailable; independent awards sources were checked.',
   };
@@ -372,7 +372,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     fetchSerpAwardsFallback(awardMovie),
     fetchWikipediaAwardsFallback(awardMovie),
   ]);
-  const geminiAwards = await maybeGeminiAwards(wikipediaAwards.data?.length || 0, {
+  const aiAwards = await maybeAiAwards(wikipediaAwards.data?.length || 0, {
     ...awardMovie,
     imdbId,
     directors: (details.credits?.crew || []).filter((p: any) => p.job === 'Director').map((p: any) => p.name),
@@ -535,13 +535,13 @@ export async function enrichMovieByDocumentId(documentId: string) {
   }
 
   // Merge verified Wikidata and deterministic Wikipedia-table records. Existing editorial awards are preserved.
-  const awardRows = [...(wikidataAwards.data || []), ...(serpAwards.data || []), ...(wikipediaAwards.data || []), ...(geminiAwards.data || [])];
+  const awardRows = [...(wikidataAwards.data || []), ...(serpAwards.data || []), ...(wikipediaAwards.data || []), ...(aiAwards.data || [])];
   if (awardRows.length) {
     const existing = Array.isArray(movie.award) ? movie.award : [];
     const merged = mergeUnique(existing, awardRows, (a) => `${normalize(a.title)}|${normalize(a.category)}|${a.year || ''}|${normalize(a.awardStatus)}|${normalize(a.name)}`);
     if (merged.length > existing.length) {
       data.award = merged;
-      sources.award = [wikidataAwards.data?.length ? 'wikidata_p166' : '', serpAwards.data?.length ? 'serpapi_gemini' : '', wikipediaAwards.data?.length ? 'wikipedia_table' : '', geminiAwards.data?.length ? 'gemini_ai' : ''].filter(Boolean).join('+');
+      sources.award = [wikidataAwards.data?.length ? 'wikidata_p166' : '', serpAwards.data?.length ? 'serpapi_gemini' : '', wikipediaAwards.data?.length ? 'wikipedia_table' : '', (aiAwards.data?.length ? (aiAwards.data[0]?.sourceName === 'OpenAI' ? 'openai' : 'gemini_ai') : '')].filter(Boolean).join('+');
     }
   }
 
@@ -583,7 +583,7 @@ export async function enrichMovieByDocumentId(documentId: string) {
     wikidata_awards: { status: wikidataAwards.status, fetched_at: new Date().toISOString(), message: wikidataAwards.message || null },
     serpapi_awards: { status: serpAwards.status, fetched_at: new Date().toISOString(), records: serpAwards.data?.length || 0, message: serpAwards.message || null },
     wikipedia_awards: { status: wikipediaAwards.status, fetched_at: new Date().toISOString(), page_title: wikipediaAwards.pageTitle || null, source_url: wikipediaAwards.sourceUrl || null, records: wikipediaAwards.data?.length || 0, message: wikipediaAwards.message || null },
-    gemini_awards: { status: geminiAwards.status, fetched_at: new Date().toISOString(), records: geminiAwards.data?.length || 0, message: geminiAwards.message || null },
+    ai_awards: { status: aiAwards.status, fetched_at: new Date().toISOString(), records: aiAwards.data?.length || 0, message: aiAwards.message || null },
     tmdb_reviews: { status: reviews?.error ? 'error' : (reviews?.results?.length ? 'success' : 'not_found'), fetched_at: new Date().toISOString() },
     tmdb_watch_providers: { status: providers?.error ? 'error' : 'fetched', fetched_at: new Date().toISOString() },
   };
