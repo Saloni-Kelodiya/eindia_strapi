@@ -100,7 +100,9 @@ async def run():
     c.OPENAI_API_KEY = "k"
     c.TMDB_KEY = "k"; c.tmdb_get = fake_tmdb_get
     r = await c.write_profile("Test Actor", "English", "")
-    assert len(searches) == 2, searches
+    # 2 searches (TMDB found) + 2 focused family/personal searches because those fields were empty; max 4 total
+    assert len(searches) == 4 and searches[2].endswith("father mother brother sister wife children family"), searches
+    assert len(searches) <= c.MAX_SEARCHES
     assert "TMDB (verified" in seen_prompts[0] and "Past Film" in seen_prompts[0]
     assert r.get("ok") is not False, r
     print("PIPELINE (TMDB found) OK, searches =", len(searches))

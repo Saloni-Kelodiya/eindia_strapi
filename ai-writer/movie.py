@@ -98,7 +98,8 @@ Rules:
 - "verdict" ONLY if a source calls the film one of those words; otherwise "".
 - "boxOffice.description": 1-2 sentences summarising the box office figures you found (no guesses).
 - "ott": only streaming platforms a source says the film streams / will stream on.
-- cast: in billing order, max 20. crew: only the six roles listed.
+- cast: in billing order, max 20, with character names when stated. For an upcoming film list the announced
+  cast. crew: only the six roles listed.
 
 SOURCES:
 __SOURCES__"""
@@ -116,9 +117,14 @@ __SOURCES__
 Return JSON:
 {
  "description": "Markdown, 600-900 words. Start with a 2-3 sentence introduction (title, year, language, genre, director, lead cast). Then use these ## headings, skipping any with no facts: Plot (premise only, no ending/spoilers), Cast and Characters, Production, Music, Release and Box Office, Where to Watch, Awards. Short paragraphs, factual tone.",
- "metadescription": "130-155 characters, starts with the film title, mentions year, genre/lead cast and one hook",
+ "metadescription": "140-155 characters, written to win the click on Google, see META below",
  "faqs": [{"question": "", "answer": ""}]
 }
+META: start with the film title and cover what people search for, with real facts from FACTS only.
+Released film pattern: "Dhurandhar (2025): Ranveer Singh's spy thriller - cast, story, box office collection, IMDb rating
+and where to watch on Netflix." Upcoming film pattern: "Ramayana release date, cast and trailer: Ranbir Kapoor and
+Sai Pallavi star in Nitesh Tiwari's epic, releasing Diwali 2026." Name only the search words you have facts for
+(cast, release date, box office, rating, OTT). No quotes, emoji, hashtags, clickbait or "Discover / Explore".
 FAQs: 6 to 8 questions people search for (release date, cast, director, runtime, box office, OTT, certificate,
 awards), each answered in 1-2 sentences from the facts only. Skip a question when its fact is missing.
 __INSTRUCTIONS__"""
@@ -484,9 +490,16 @@ def fill_gaps(base: dict, extra: dict | None) -> dict:
     return out
 
 
+MIN_CAST = 3   # TMDB often lists only 0-2 names for an upcoming film; news sites list the full cast
+
+
 def missing_items(f: dict) -> list[str]:
-    miss = [k for k in ("releaseDate", "duration", "country", "certification", "genres", "languages", "cast", "crew")
+    miss = [k for k in ("releaseDate", "duration", "country", "certification", "genres", "languages", "crew")
             if not f.get(k)]
+    if len(f.get("cast") or []) < MIN_CAST:
+        miss.append("cast")
+    if f.get("releaseType") == "upcoming":
+        return miss                      # no box office or OTT before release
     box = f.get("boxOffice") or {}
     if not box.get("domestic") or not box.get("worldwideCollection") or not box.get("verdict"):
         miss.append("boxOffice")
@@ -508,10 +521,14 @@ def apply_ai_facts(f: dict, ai: dict, today: date, notes: list[str]) -> dict:
     for k in ("genres", "languages"):
         if not out.get(k):
             out[k] = [_c(x, 60) for x in ai.get(k) or [] if isinstance(x, str) and _c(x)][:8]
-    if not out.get("cast"):
-        out["cast"] = [{"actor_name": _c(p.get("actor_name"), 200), "characterName": _c(p.get("characterName"), 200),
-                        "tmdb_id": "", "photo_url": None}
-                       for p in ai.get("cast") or [] if isinstance(p, dict) and _c(p.get("actor_name"))][:20]
+    if len(out.get("cast") or []) < MIN_CAST:
+        # keep TMDB / Wikidata names (with photos and IDs) first, add the names the sources list
+        have = {norm(p.get("actor_name")) for p in out.get("cast") or []}
+        extra = [{"actor_name": _c(p.get("actor_name"), 200), "characterName": _c(p.get("characterName"), 200),
+                  "tmdb_id": "", "photo_url": None}
+                 for p in ai.get("cast") or [] if isinstance(p, dict) and _c(p.get("actor_name"))
+                 and norm(p.get("actor_name")) not in have]
+        out["cast"] = (list(out.get("cast") or []) + extra)[:20]
     if not out.get("crew"):
         out["crew"] = [{"name": _c(p.get("name"), 200), "role": p.get("role"), "tmdb_id": "", "photo_url": None}
                        for p in ai.get("crew") or [] if isinstance(p, dict) and _c(p.get("name")) and p.get("role") in CREW_ROLES]
@@ -553,14 +570,57 @@ def brief(f: dict) -> str:
     return json.dumps({k: v for k, v in keep.items() if v not in (None, "", [], {})}, ensure_ascii=False)
 
 
-def meta_ok(text: Any, title: str) -> str | None:
-    t = _c(text, 160)
+MONTHS_EN = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+             "November", "December")
+MONTHS_HI = ("जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर")
+
+
+def nice_date(iso: Any, language: str = "en") -> str:
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", str(iso or ""))
+    if not m:
+        return str(iso or "")
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    return f"{d} {(MONTHS_HI if language == 'hi' else MONTHS_EN)[mo - 1]} {y}"
+
+
+def movie_meta(f: dict, title: str, language: str = "en") -> str:
+    """Click-friendly meta description from verified facts only (fallback when the AI line is weak)."""
+    hindi = language == "hi"
+    year = str(f.get("releaseDate") or "")[:4]
+    leads = [p.get("actor_name") for p in (f.get("cast") or [])[:2] if p.get("actor_name")]
+    director = next((p.get("name") for p in f.get("crew") or [] if p.get("role") == "Director"), "")
+    genre = ((f.get("genres") or [""])[0] or "").lower()
+    if f.get("releaseType") == "upcoming":
+        when = nice_date(f.get("releaseDate"), language)
+        if hindi:
+            who = f"{' और '.join(leads)} स्टारर " if leads else ""
+            return f"{title} रिलीज़ डेट, कास्ट और ट्रेलर: {who}फिल्म" + (f" {when} को रिलीज़ होगी।" if when else " की पूरी जानकारी।")
+        who = f": {' and '.join(leads)} star" + (f" in {director}'s {genre} film" if director else f" in this {genre} film") if leads else ""
+        return f"{title} release date, cast and trailer{who}" + (f", releasing {when}." if when else ".")
+    ott = [w.get("platform") for w in f.get("where_to_watch") or [] if w.get("platform") and w.get("platform") != "Theaters"][:1]
+    box = (f.get("boxOffice") or {}).get("worldwideCollection")
+    if hindi:
+        bits = ["कास्ट", "कहानी"] + (["बॉक्स ऑफिस कलेक्शन"] if box else []) + (["IMDb रेटिंग"] if f.get("imdb_rating") else [])
+        lead = f" {' और '.join(leads)} की" if leads else ""
+        return f"{title} ({year}):{lead} फिल्म की {', '.join(bits)}" + (f" और {ott[0]} पर कहां देखें।" if ott else " की पूरी जानकारी।")
+    head = f"{title} ({year})" if year else title
+    who = f": {leads[0]}'s {genre} film" if leads and genre else (f": {' and '.join(leads)}" if leads else "")
+    bits = ["cast", "story"] + (["box office collection"] if box else []) + ([f"IMDb rating {f['imdb_rating']}"] if f.get("imdb_rating") else [])
+    return f"{head}{who} - {', '.join(bits)}" + (f" and where to watch on {ott[0]}." if ott else ".")
+
+
+def meta_ok(text: Any, title: str, f: dict | None = None, language: str = "en") -> str | None:
+    t = re.sub(r"\s+", " ", re.sub(r"[#*_`\"“”]", "", str(text or ""))).strip()
+    if len(t) < 110 and f is not None:           # too short to earn the click: build it from verified facts
+        built = movie_meta(f, title, language)
+        if len(built) > len(t):
+            t = built
     if not t:
         return None
     if not norm(t).startswith(norm(title)[:20]):
         t = f"{title}: {t}"
     if len(t) > 160:
-        t = t[:157].rsplit(" ", 1)[0].rstrip(",;:-") + "…"
+        t = t[:157].rsplit(" ", 1)[0].rstrip(",;:-– ") + "…"
     return t
 
 
@@ -572,11 +632,20 @@ def clean_faqs(items: Any) -> list[dict]:
     return out[:8]
 
 
-def queries_for(title: str, year: int | None, have_basics: bool) -> list[str]:
+def queries_for(title: str, year: int | None, have_basics: bool, f: dict | None = None) -> list[str]:
+    """Searches for what is still missing, most important first (max MAX_SEARCHES)."""
+    f = f or {}
     y = f" {year}" if year else ""
-    qs = [f"{title}{y} film box office collection worldwide verdict"]
-    qs.append(f"{title}{y} film OTT release platform streaming" if have_basics
-              else f"{title}{y} film cast director release date runtime OTT")
+    qs = []
+    if not have_basics:
+        qs.append(f"{title}{y} film cast director release date runtime")
+    elif len(f.get("cast") or []) < MIN_CAST:
+        qs.append(f"{title}{y} film star cast actors and characters")
+    if f.get("releaseType") == "upcoming":
+        qs.append(f"{title}{y} film release date trailer cast announced")
+    else:
+        qs.append(f"{title}{y} film box office collection worldwide verdict")
+        qs.append(f"{title}{y} film OTT release platform streaming")
     return qs[:MAX_SEARCHES]
 
 
@@ -725,7 +794,7 @@ async def write_movie(name: str, language: str, instructions: str = "", with_awa
         miss = missing_items(f)
         if miss:
             urls: list[str] = []
-            for q in queries_for(f["title"], film_year, bool(facts or wd)):
+            for q in queries_for(f["title"], film_year, bool(facts or wd), f):
                 hits = await cel.search(client, q)
                 report["searches"] += 1
                 for h in hits:
@@ -796,7 +865,7 @@ async def write_movie(name: str, language: str, instructions: str = "", with_awa
         "country": f.get("country") or None,
         "trailer_id": f.get("trailer_id"),
         "description": description or None,
-        "metadescription": meta_ok(content.get("metadescription"), display_title),
+        "metadescription": meta_ok(content.get("metadescription"), display_title, {**f, "cast": cast, "crew": crew}, language),
         "faqs": clean_faqs(content.get("faqs")),
         "boxOffice": [box] if box else [],
         "where_to_watch": f.get("where_to_watch") or [],

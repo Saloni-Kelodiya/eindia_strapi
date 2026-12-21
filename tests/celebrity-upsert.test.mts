@@ -109,4 +109,9 @@ assert.deepEqual(hiDoc.relatedCelebrity, [{ celebrities_profiles: ['costar-hi'],
 const r6 = await upsertCelebrity(strapi, structuredClone(hi));
 assert.equal(r6.action, 'updated');                                       // re-run finds the Hindi one by Slug
 assert.equal(db['api::celebrities-profile.celebrities-profile'].filter((d) => d.tmdb_id === '77').length, 2);
+
+// 6) old "Not publicly disclosed" placeholders are empty: filled when known, removed when still unknown
+assert.equal(isEmpty('Not publicly disclosed'), true);
+assert.deepEqual(mergeComponent({ id: 3, father: 'Not publicly disclosed', mother: 'Not publicly disclosed', spouse: 'Swaroop Sampat' },
+  { father: 'Dahyalal Rawal', mother: null }, false), { father: 'Dahyalal Rawal', mother: null, spouse: 'Swaroop Sampat' });
 console.log('ALL STRAPI UPSERT TESTS OK');

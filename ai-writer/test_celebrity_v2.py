@@ -127,4 +127,22 @@ socials = c.verified_socials([
 assert [x["platform"] for x in socials] == ["Instagram"] and socials[0]["verified"] is True
 assert any("only accounts confirmed by TMDB or Wikidata" in n for n in notes)
 print("HEIGHT / NICKNAMES / SOCIALS OK")
+# 8) family / personal gaps: placeholders count as empty
+raw = {"familyDetails": {"father": "Not publicly disclosed", "spouse": "Swaroop Sampat", "children": "Aditya Rawal"},
+       "personalLife": {"hometown": "", "religion": "Hindu", "education": "NMCC", "height": "5'7\"", "netWorth": "unknown"}}
+assert c.personal_gaps(raw) == ["family.father", "family.mother", "family.brother", "family.sister", "personal.hometown", "personal.netWorth"]
+assert c._fill_dict({"father": "Not publicly disclosed"}, {"father": "Dahyalal Rawal"}, ("father",))["father"] == "Dahyalal Rawal"
+assert c.family_queries("Paresh Rawal")[0] == "Paresh Rawal father mother brother sister wife children family"
+print("FAMILY GAPS OK")
+# 9) meta description: too-short AI line -> built from verified facts (age, spouse, films)
+facts = {"Birthdate": "1955-05-30", "familyDetails": {"spouse": "Swaroop Sampat (m. 1987)"},
+         "personalLife": {"maritalStatus": " Married"}, "carrerTimeline": [{"title": "Hera Pheri"}, {"title": "OMG"}], "language": "en"}
+from datetime import date as _d
+meta = c.make_meta("Paresh Rawal is an actor.", "Paresh Rawal", facts=facts)
+age = _d.today().year - 1955 - ((_d.today().month, _d.today().day) < (5, 30))
+assert meta == f"Paresh Rawal biography: age {age}, wife Swaroop Sampat, Hera Pheri and OMG films, family, movies and latest news.", meta
+assert c.make_meta("", "परेश रावल", facts={**facts, "language": "hi"}).endswith("खबरें।")
+good = "Paresh Rawal biography: age 71, wife Swaroop Sampat, Hera Pheri and OMG films, Padma Shri winner, family, net worth and latest movies."
+assert c.make_meta(good, "Paresh Rawal", facts=facts) == good                     # a good AI line is kept
+print("META OK")
 print("ALL CELEBRITY V2 TESTS OK")
