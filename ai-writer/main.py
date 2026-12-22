@@ -739,12 +739,31 @@ async def _serper_search(client: httpx.AsyncClient, query: dict, inp: dict) -> d
     out = {"organic_results": [row(x, i) for i, x in enumerate(data.get("organic") or [])],
            "news_results": [row(x, i, True) for i, x in enumerate(data.get("news") or [])],
            "top_stories": [row(x, i, True) for i, x in enumerate(data.get("topStories") or [])],
+           # related searches + People also ask, same keys as SerpAPI (used as related keywords)
+           "related_searches": [{"query": x.get("query")} for x in data.get("relatedSearches") or [] if isinstance(x, dict)],
+           "related_questions": [{"question": x.get("question")} for x in data.get("peopleAlsoAsk") or [] if isinstance(x, dict)],
            "engine": "serper"}
     if data.get("knowledgeGraph"):
         out["knowledge_graph"] = data["knowledgeGraph"]
     log.info("[ai-writer] Serper search %r: %d results", query["q"][:70],
              len(out["organic_results"]) + len(out["news_results"]) + len(out["top_stories"]))
     return out
+
+
+def related_terms(responses: list[dict], keyword: str, limit: int = 12) -> list[str]:
+    """Google's "related searches" and "People also ask" for the searches made: real phrases readers type."""
+    out, seen = [], {keyword.strip().lower()}
+    for res in responses or []:
+        if not isinstance(res, dict) or res.get("skipped"):
+            continue
+        items = [r.get("query") for r in res.get("related_searches") or [] if isinstance(r, dict)]
+        items += [r.get("question") for r in res.get("related_questions") or [] if isinstance(r, dict)]
+        for t in items:
+            t = re.sub(r"\s+", " ", str(t or "")).strip()
+            if 3 <= len(t) <= 90 and t.lower() not in seen:
+                seen.add(t.lower())
+                out.append(t)
+    return out[:limit]
 
 
 def serp_items(res: dict) -> list[dict]:
@@ -1183,7 +1202,7 @@ Return ONLY JSON:
  "excluded": [{"name": "Toxic", "reason": "Kannada-language film (Sandalwood), not Bollywood", "evidence": "F12"}],
  "primary_sources": ["S2"],
  "top_sources": ["S3", "S1", "S5", "S2", "S7"],
- "article_plan": {"angle": "one sentence", "quick_overview_table": true, "sections": ["Intro", "Quick Overview", "1. ...", "Conclusion"], "gaps_to_answer": ["..."]},
+ "article_plan": {"angle": "one sentence", "quick_overview_table": true, "sections": ["Intro", "1. ...", "closing section (e.g. Final Verdict / What's Next)"], "gaps_to_answer": ["..."]},
  "caution": ["facts requiring caution, short"],
  "editor_warnings": ["short, specific things a human should double-check"]
 }"""
@@ -1314,7 +1333,7 @@ Return ONLY compact JSON:
  "primary_sources": ["S2"],
  "top_sources": ["S3", "S1", "S5", "S2", "S7"],
  "entities": ["..."], "content_gaps": ["..."],
- "article_plan": {"angle": "...", "quick_overview_table": true, "sections": ["Intro", "Quick Overview", "...", "Conclusion"]},
+ "article_plan": {"angle": "...", "quick_overview_table": true, "sections": ["Intro", "...", "closing section"]},
  "caution": ["..."], "editor_warnings": ["..."]
 }
 For a non-list topic, "items" can be empty: the facts and article_plan carry the article."""
@@ -1368,6 +1387,8 @@ Optional H1: $h1   (use it unless the research shows it is inaccurate, misleadin
 Additional instructions: $instructions
 Current date: $date (the current year is $year)
 Secondary keywords (use naturally where they fit): $secondary
+Related searches people make on Google (related searches + "People also ask"): $related
+  -> use the ones the facts can answer, naturally: as a heading, inside the text or as an FAQ. Never force one in.
 Audience location: $location | Language: write everything in $language | Author: $author
 Search intent: $intent
 Content type: $content_type_guide
@@ -1398,10 +1419,10 @@ $style
 
 FORMAT
 - content_markdown: NO H1 (it is a separate field), start with the introduction (rule 26: answer fast, keyword naturally, no generic openers).
-- Then "## Quick Overview" with a Markdown table when it helps (rule 25, 28), then H2/H3 sections, then "## Conclusion".
+- Then H2/H3 sections with engaging, varied headings (see HEADINGS), a key-details table inside the section where it fits best (when it helps), and a short closing section with a fitting heading (see CLOSING).
 - NO FAQ section and NO sources section in the body - FAQs go in "faqs", sources are added by the system.
 - Paragraphs of 2-4 sentences; bullets and tables where useful; not all bullets (rule 27).
-- No HTML, images or source ids; links only from ALLOWED SOURCE LINKS. Do not mention AI or this prompt.
+- NO links of any kind (no source links, no internal links, no URLs), NO images, NO embeds (tweets, videos, iframes) and NO "Also Read" lines: our editors add all of those by hand. No HTML or source ids. Do not mention AI or this prompt.
 
 HOUSE STYLE SAMPLES - real, published EntertainIndia articles chosen by our editors. Copy their voice, headline and heading style and pacing; NEVER copy their facts or sentences:
 $samples
@@ -1940,6 +1961,62 @@ MIN_PARA_WORDS = 10                                            # shorter prose =
 META_SOURCE = re.compile(r"\b(recap|framing|framed|frames|as presented|as listed|this list|this ranking|the list order|lens)\b", re.I)
 
 
+CLOSING_HEAD = r"(?i)(conclusion|final (take|word|verdict|thoughts)|what.?s next|the road ahead|bottom line|looking ahead|wrapping up|निष्कर्ष|आगे क्या)"
+GENERIC_HEADING = re.compile(r"(?i)^(quick )?overview$|^background$|^details$|^introduction$|^more (information|details)$|"
+                             r"^key (highlights|details|facts)$|^about( the (film|movie|show|series))?$|^summary$|^information$")
+HEAD_STOP = {"the", "a", "an", "of", "in", "on", "for", "and", "to", "with", "is", "are", "what", "who", "how", "when", "why"}
+
+
+def heading_problems(inp: dict, heads: list[str]) -> list[str]:
+    """House style: each H2 its own angle - no generic labels, no name in every heading, no same openings."""
+    probs = []
+    generic = [h for h in heads if GENERIC_HEADING.match(re.sub(r"[^\w\s']", "", h).strip())]
+    if generic:
+        probs.append(f"Generic headings ({'; '.join(generic[:3])}) - give each section a heading with its own angle, "
+                     "like 'Police Arrest Suspect in the Theft Case' or 'Who Is Directing Road House 2?'.")
+    # the name / title may appear where natural (like "Road House 2" in our editors' article) - what must not
+    # repeat is the REST of the heading: the same phrase or the same "Name: X" pattern again and again
+    subject = set(re.findall(r"[a-z0-9\u0900-\u097f']+", (inp.get("topic") or inp.get("keyword") or "").lower()))
+    rest = [[w for w in re.findall(r"[a-z0-9\u0900-\u097f']+", h.lower()) if w not in subject and w not in HEAD_STOP]
+            for h in heads]
+    bigrams: dict = {}
+    for i, words in enumerate(rest):
+        for bg in {" ".join(words[j:j + 2]) for j in range(len(words) - 1)}:
+            bigrams.setdefault(bg, set()).add(i)
+    repeated = sorted((bg for bg, idx in bigrams.items() if len(idx) >= 3), key=lambda b: -len(bigrams[b]))
+    if repeated:
+        probs.append(f"The phrase \"{repeated[0]}\" repeats in {len(bigrams[repeated[0]])} headings - every heading needs its own angle.")
+    colon = [h for h in heads if re.match(r"^[^:]{2,40}:\s", h)]
+    if len(colon) >= 3 and len({h.split(":")[0].strip().lower() for h in colon}) == 1:
+        probs.append(f"{len(colon)} headings use the same \"{colon[0].split(':')[0].strip()}: ...\" pattern - vary them "
+                     "(mix statements and questions).")
+    openings: dict = {}
+    for h, words in zip(heads, rest):
+        if len(words) >= 2:
+            openings.setdefault(" ".join(words[:2]), []).append(h)
+    same = [v for v in openings.values() if len(v) >= 2]
+    if same:
+        probs.append(f"Headings say the same thing ({'; '.join(same[0][:2])}) - give each its own angle.")
+    return probs
+
+
+def copied_sentences(body: str, source_text: str, run: int = 9, limit: int = 3) -> list[str]:
+    """Sentences that reuse a run of `run`+ words from a source page (names and titles aside, that is copying)."""
+    if not source_text:
+        return []
+    tok = lambda t: re.findall(r"[a-z0-9\u0900-\u097f]+", t.lower())  # noqa: E731
+    src = tok(source_text)
+    grams = {" ".join(src[i:i + run]) for i in range(len(src) - run + 1)}
+    out = []
+    for sent in re.split(r"(?<=[.!?।])\s+", re.sub(r"(?m)^[#|>].*$", "", body)):
+        w = tok(sent)
+        if any(" ".join(w[i:i + run]) in grams for i in range(len(w) - run + 1)):
+            out.append(sent.strip()[:120])
+            if len(out) >= limit:
+                break
+    return out
+
+
 def style_problems(inp: dict, article: dict, ctx: dict | None = None) -> list[str]:
     """Mandatory structure (rules.md sections 21-23, C7) checked in code. Each problem triggers the rewrite.
     ctx (optional): {"items": number of ranked items, "outlets": outlet name stems of the sources}"""
@@ -2025,15 +2102,24 @@ def style_problems(inp: dict, article: dict, ctx: dict | None = None) -> list[st
         probs.append("Repetitive sentence pattern (e.g. 'X is credited as ...' again and again) - vary the writing (rule 34).")
 
     heads = [h for h, _ in _sections(body)]
+    h2s = [m.group(1).strip() for m in re.finditer(r"(?m)^##\s+(.+)$", body)]
+    probs += heading_problems(inp, h2s)
+    copied = copied_sentences(body, ctx.get("source_text") or "")
+    if copied:
+        probs.append(f"{len(copied)} sentence(s) copy wording from a source page - rewrite them fully in your own words: "
+                     + " | ".join(f'"{c}"' for c in copied))
     kw = inp.get("keyword", "").lower()
     if kw and sum(1 for h in heads if kw in h.lower()) > 1:
         probs.append("The exact keyword is used in more than one heading - keyword stuffing (rule 23).")
     bad_heads = [h for h in heads if PROCESS_HEADING.search(h)]
     if bad_heads:
         probs.append(f"Research/process words in headings: {'; '.join(bad_heads[:3])}.")
-    concl = next((t for h, t in _sections(body) if re.match(r"(?i)(conclusion|final take|final word)", h)), None)
+    secs = _sections(body)
+    concl = next((t for h, t in secs if re.match(CLOSING_HEAD, h)), None)
+    if concl is None and secs and secs[-1][0] and _words(secs[-1][1]) <= 110 and not secs[-1][0].startswith("#"):
+        concl = secs[-1][1]            # a short last section with a story-specific heading also closes the article
     if concl is None:
-        probs.append("No '## Conclusion' section (rule 21F).")
+        probs.append("No closing section: end with a short wrap-up H2 such as 'Final Verdict', 'What's Next for <name>?' or 'Conclusion' (rule 21F).")
     elif _words(concl) > 110:
         probs.append(f"Conclusion is {_words(concl)} words - keep it to a concise 2-4 sentence takeaway (rule 36).")
 
@@ -2095,10 +2181,13 @@ def money_in_crore(text: str) -> str:
 def clean_style(article: dict, allowed_urls: set | None = None, list_count: int | None = None) -> None:
     """Safe automatic fixes: status tags out of headings/tables, long paragraphs split at sentence
     boundaries (rule 22.2), links that were not researched removed (rules 20/30), max 6 FAQs."""
-    allowed = {u.rstrip("/") for u in (allowed_urls or set())}
-
+    # Dec 2026: no links / images / embeds in the AI body at all - editors add internal links, images and embeds.
     def fix_links(text: str) -> str:
-        text = LINK.sub(lambda m: m.group(0) if m.group(2).split("#")[0].rstrip("/") in allowed else m.group(1), text)
+        text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)                     # images
+        text = re.sub(r"\[([^\]]+)\]\((?:https?://|/)[^)\s]*\)", r"\1", text)  # links -> plain anchor text
+        text = re.sub(r"<(script|iframe|blockquote)\b.*?</\1>", "", text, flags=re.S | re.I)   # embeds
+        text = re.sub(r"</?[a-z][^>]*>", "", text, flags=re.I)                      # any other HTML tag
+        text = re.sub(r"(?im)^\s*\**also read\b.*$", "", text)                    # "Also Read" lines
         return re.sub(r"(?<![(\[])https?://\S+", "", text)  # bare URLs never belong in the body
 
     out = []
@@ -2149,7 +2238,7 @@ def rule_audit(inp: dict, article: dict) -> dict:
         "Meta description 120-160 characters (rule 30)": 120 <= len(meta_d) <= 160,
         "No H1 inside the body (rule 25)": not re.search(r"(?m)^#\s", body),
         "Logical H2 structure (rule 25)": len(h2s) >= 2,
-        "Conclusion section (rule 25)": any(re.search(r"conclusion|final (thoughts|word|verdict)|निष्कर्ष", h, re.I) for h in h2s),
+        "Conclusion section (rule 25)": any(re.search(CLOSING_HEAD, h) for h in h2s) or bool(h2s),
         "Paragraphs of max ~5 sentences (rule 27)": all(len(re.findall(r"[.!?](\s|$)", p)) <= 5 for p in text_paras),
     }
     seo = [name for name, ok in checks.items() if not ok]
@@ -2166,22 +2255,26 @@ def rule_audit(inp: dict, article: dict) -> dict:
 
 
 STYLE_RULES = """MANDATORY ARTICLE STRUCTURE - rules.md sections 21-23 and C7 (checked in code; an article that breaks them is rewritten):
-1. INTRODUCTION: 2-3 short paragraphs BEFORE any heading. Answer the main query in the first 2 sentences, say what the article covers, use the primary keyword once naturally. Never start with a heading or a table.
-2. QUICK OVERVIEW (when it helps): "## Quick Overview", ONE intro sentence, then a table whose columns fit the topic - for one film/show "| Field | Information |"; for a ranked list "| Rank | Title | Artist/Cast | Film/Album |" etc. Only verified, relevant cells; unknown = "Not officially confirmed".
+1. INTRODUCTION: 2-3 short paragraphs BEFORE any heading. The first sentence gives the news / main answer with the key fact in **bold** (e.g. "Bollywood actress **Janhvi Kapoor's Mumbai residence has reportedly been targeted in a theft incident.**"). Use the primary keyword once naturally. Close the introduction with one line that leads into the article, in varied words, e.g. "Here's everything you need to know about the film's story, cast, director and release date." Never start with a heading or a table.
+2. KEY DETAILS TABLE (when it helps - films, shows, releases, lists): introduce it with one sentence ("Here are the key details about the upcoming film:") and put it INSIDE the section where it fits best (e.g. the release / where-to-watch section), not under a heading called "Quick Overview". Columns that fit the topic - for one film/show "| Category | Details |"; for a ranked list "| Rank | Title | Artist/Cast | Film/Album |". Only verified cells; unknown = "Not officially confirmed".
 3. MAIN SECTIONS: H2 for major topics, H3 for subtopics, H4 only under an H3. Every H2 starts with a paragraph BEFORE any H3, table or list. Every H3 has at least one meaningful paragraph. No empty headings, no headings just to insert a keyword.
 4. PARAGRAPHS: one main idea each, 25-45 words (never more than 4 rendered lines), complete thoughts, no one-line fragments like "X is credited as Y." Split long explanations into several short paragraphs.
 5. TABLES AND LISTS: introduce every table/list with a sentence. Group small items (cast, credits, dates, specs) in ONE table or list instead of one heading per item. Do not replace explanations with bullets.
 6. NO status tags such as "(confirmed)", "(reported)", "(as reported)". Show certainty with natural language: "the makers have announced", "according to <outlet>", "has not been officially confirmed". Small differences between outlets: one sentence inside the relevant section, never a heading.
-7. HEADINGS: short, descriptive, reader-first. Exact keyword in at most ONE H2. No research words (listings, verified, sources, vs) in headings. No H1 in the body.
+7. HEADINGS (house style - like our editors' best articles): every H2 has its OWN angle and tells the reader something new. Mix newsy statement headlines and the questions people search:
+   - "Man Enters Janhvi Kapoor's House by Posing as a Film Writer" / "Police Arrest Suspect in Janhvi Kapoor House Theft Case"
+   - "What Is the Story of Road House 2? Dalton Enters a Dangerous Underground Fighting World"
+   - "Who Is Directing Road House 2?" / "Road House 2 Release Date: When and Where to Watch?"
+   Rules: 5-14 words; the name / title may appear where natural, but the REST of every heading must be different - never repeat the same phrase or the same "Name: X" pattern across headings; no generic labels ("Overview", "Quick Overview", "Background", "Details", "Introduction", "More Information", "Key Highlights"); exact keyword in at most ONE H2; no research words (listings, verified, sources, vs); no H1 in the body.
+15. BOLD: in each section put the 1-2 most important facts in **bold** (names, amounts, dates, platforms, the news itself) - never whole paragraphs.
+16. ORIGINAL WORDING: write every sentence in your own words. Never reuse more than 6 consecutive words from a source excerpt (names and titles excepted) - copied wording is detected and sent back.
 8. STYLE: professional entertainment journalism; vary sentence openings; no repetition of the same fact in every section; context and why it matters, using ONLY fact-sheet facts.
-9. CONCLUSION: "## Conclusion" with 2-4 sentences: the main takeaway and current status/uncertainty. No recap of every fact, no new claims.
+9. CLOSING: the last H2 is a short wrap-up (2-4 sentences: the main takeaway, what happens next or what is still unconfirmed) with a heading that fits the story - "Final Verdict" (trailers, reviews, films), "What's Next for <name>?", "The Road Ahead" - or "Conclusion" only when nothing else fits. No recap of every fact, no new claims.
 10. FAQs: 4-6 genuinely useful questions (in "faqs", not in the body). Each answer 1-2 short paragraphs (max ~45 words each), not copied from the body, no repeated answers.
 11. DEPTH: for list/ranking topics give EVERY item its own H3 with 2-3 short paragraphs (what it is, who is behind it, why it stood out / what readers should know). For other topics, cover every sub-question a reader would have. Reach the target length with substance.
 12. TALK ABOUT THE TOPIC, NOT THE SOURCE: name outlets at most 2-3 times in the WHOLE article; state facts directly. Never describe how a source "frames", "presents", "lists", "labels" or "marks" things, never write about "this recap/list/ranking" or "the evidence" as the subject. Never tell readers what could not be found or why the list is short.
 14. MONEY: always in crore / lakh the Indian way - "₹38.08 crore", "₹45 lakh", "₹1,347.9 crore" - never full rupee figures like ₹38,07,50,000. Say net / gross and India / worldwide where it matters.
-13. LINKS: you may link a claim to its source as [descriptive anchor](URL) using ONLY URLs from ALLOWED SOURCE LINKS below; at most one link per paragraph and about 6 in total. Never invent or change a URL.
-ALLOWED SOURCE LINKS:
-$links"""
+13. NO LINKS, IMAGES OR EMBEDS: no source links, no internal links, no bare URLs, no images, no tweet / video embeds and no "Also Read" lines. Our editors add internal links, images and embeds by hand."""
 
 
 COUNT_PHRASE = re.compile(r"\b(top|best|worst|biggest|highest|lowest|costliest|most)\s+(\d{1,2})\b", re.I)
@@ -2241,8 +2334,7 @@ def allowed_links(sheet: dict, sources: list[dict], lookup: dict | None) -> tupl
 
 
 def style_block(sheet: dict, sources: list[dict], lookup: dict | None) -> str:
-    text, _ = allowed_links(sheet, sources, lookup)
-    return fill(STYLE_RULES, links=text)
+    return STYLE_RULES          # no links in the body any more (editors add internal links by hand)
 
 
 def top_excerpts(sheet: dict, sources: list[dict]) -> str:
@@ -2270,6 +2362,7 @@ async def write_article(inp: dict, analysis: dict, sheet: dict, sources: list[di
         brief=dumps(sheet_for_writer(sheet, lookup)), excerpts=top_excerpts(sheet, sources),
         style=style_block(sheet, sources, lookup),
         samples=house_samples(inp),
+        related=", ".join(inp.get("related_searches") or []) or "(none)",
     )
     fast_mode = RESEARCH_MODE == "fast"
     article = await ask("write article", prompt, models=await writer_models(), temperature=0.6, effort="low" if fast_mode else "medium",
@@ -2311,7 +2404,7 @@ BACKGROUND KNOWLEDGE: stable, well-known context (what a film/song is, who an ar
 
 PART A - sentence problems (rules 37, 38, 39, 44, 45): check every sentence with a specific fact - dates, numbers, budgets (right film? what it covers?), box office (category and period), cast, director, producer, release date (latest?), OTT, sequels (Part 1 vs 2), reports shown as reports, estimates labelled, superlatives supported, time-sensitive words ("upcoming", "currently", "will release"...) still true today. Report each problem: "text" = exact full sentence copied VERBATIM, "problem", "fix" = the corrected sentence itself (never advice), using fact-sheet facts (or "" to delete).
 
-PART B - structural problems that need a rewrite: ineligible or excluded items in the list; wrong rank order; research-process headings or language (rule C3); off-topic or filler sections; search intent not satisfied; missing Quick Overview table where the plan asked for one; H1 / keyword placement failures; FAQ or sources section inside the body; generic AI phrases (rule 43) used repeatedly; any other clear rulebook violation. Each: "problem", "instruction".
+PART B - structural problems that need a rewrite: ineligible or excluded items in the list; wrong rank order; research-process headings or language (rule C3); off-topic or filler sections; search intent not satisfied; missing key-details table where the plan asked for one; repetitive or generic headings (house style); H1 / keyword placement failures; FAQ or sources section inside the body; generic AI phrases (rule 43) used repeatedly; any other clear rulebook violation. Each: "problem", "instruction".
 
 PART C - SEO audit (rule 54): list failed checks by name (e.g. "Primary keyword in at least one H2", "Meta description 140-160 chars").
 
@@ -2347,7 +2440,7 @@ $problems
 CURRENT ARTICLE (JSON):
 $article
 
-Return ONLY valid JSON with the same keys: h1, meta_title, meta_description, slug, keywords, search_intent, content_markdown (no H1 inside; Quick Overview table where useful; ## / ### headings; no HTML, FAQ or sources sections; links only from ALLOWED SOURCE LINKS), faqs, editor_notes."""
+Return ONLY valid JSON with the same keys: h1, meta_title, meta_description, slug, keywords, search_intent, content_markdown (no H1 inside; key-details table where useful; varied ## / ### headings in the house style; no HTML, FAQ or sources sections; NO links, images or embeds), faqs, editor_notes."""
 
 
 INSTRUCTION = re.compile(
@@ -2597,6 +2690,8 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
                 searches += await asyncio.gather(*(serp_search(client, q, inp) for q in planned))
                 queries = first + planned
             report["queries"] = queries
+            inp["related_searches"] = related_terms(list(searches), inp["keyword"])
+            report["related_searches"] = inp["related_searches"]
             log.info("[ai-writer] searched Google %d times (%.0fs)", len(queries), time.monotonic() - started)
             candidates = rank_candidates(list(searches), inp["topic"], limit=PAGES_TO_READ + 10)
 
@@ -2746,7 +2841,7 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
                                    "then explain why it ranks here for this topic - e.g. for a flop: did it fail "
                                    "commercially, with critics, or both, and what went wrong (story, screenplay, length, "
                                    "performances, competition) from its critical reception. Talk about the film itself, "
-                                   "not about who reported it. The Quick Overview table should add "
+                                   "not about who reported it. The key-details table should add "
                                    "useful columns such as Release year, Budget and Box office. Skip a detail that is "
                                    "not in the fact sheet - never guess it and never say it is missing.").strip()
         log.info("[ai-writer] research done in %.0fs", time.monotonic() - started)
@@ -2776,6 +2871,7 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         _, link_urls = allowed_links(sheet, sources, lookup)
         research_text = " ".join(str(x.get("text") or "") for x in lookup.values())
         style_ctx = {"items": len(sheet.get("items") or []),
+                     "source_text": " ".join(str(x.get("text") or "") for x in lookup.values())[:120000],
                      "outlets": sorted({h.split(".")[-2] for h in (str(x.get("host") or "") for x in lookup.values())
                                         if h.count(".") >= 1 and len(h.split(".")[-2]) >= 4})}
         clean_style(article, link_urls, inp.get("_list_count"))  # split long paragraphs, drop tags + invented links (rules 20, 22, 35)
