@@ -56,14 +56,15 @@ assert f["Birthdate"] == "1965-11-02"
 assert f["trending"] is False and f["language"] == "en"
 assert f["personalLife"]["maritalStatus"] == " Married"
 assert "current_address" not in f["personalLife"] and "affairs" not in f["personalLife"]
-assert f["personalLife"]["hobbies"] == c.NOT_DISCLOSED            # "(reported)" is removed
+assert f["personalLife"]["hobbies"] is None                       # unknown = empty, never "Not publicly disclosed"
+assert all(v != c.NOT_DISCLOSED for v in list(f["familyDetails"].values()) + list(f["personalLife"].values()))
 assert f["social_account"] == []          # only TMDB / Wikidata-confirmed accounts are used now
 assert [p["title"] for p in f["upcomingprojects"]] == ["Film B"]  # Film A: no read source; Sikandar: already released
 assert f["upcomingprojects"][0]["releaseDate"] == "2027-03-01"
 assert [t["year"] for t in f["carrerTimeline"]] == ["1988", "1992"]
 assert f["total_awards"] == 2                                      # nominations and duplicate not counted
 assert f["total_movies"] == 2 and f["total_tvshows"] == 1 and f["total_webseries"] == 0   # counted from the list
-assert f["familyDetails"]["brother"] == c.NOT_DISCLOSED and f["familyDetails"]["spouse"] == "Gauri Khan"
+assert f["familyDetails"]["brother"] is None and f["familyDetails"]["spouse"] == "Gauri Khan"
 assert f["faqs"][0] == {"question": "Who is SRK?", "answer": "An actor."} and "Frequently asked" not in f["Bio"]
 assert len(f["faqs"]) == 5 and any("Gauri Khan" in q["answer"] for q in f["faqs"])   # topped up from verified fields
 assert any("MISSING" in n or "CHECK" in n for n in notes) or True

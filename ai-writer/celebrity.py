@@ -150,8 +150,12 @@ no opinions, no rumours, affairs or speculation, no "reportedly". Do not mention
 faqs — 6 to 8 questions people search for (age and birth date, hometown, family, education, debut film, best-known
 films, awards, upcoming projects, net worth only if the sources state it). Each answer 1 to 3 full sentences of facts.
 
-metadescription — ONE complete sentence of 130 to 155 characters, starting with the full name, saying who the
-person is and naming two or three best-known works. No quotes, emoji, hashtags or markdown.
+metadescription — 140 to 155 characters, written to win the click on Google. Start with the full name, then what
+people search for, backed by concrete facts from FACTS: age or birth year, spouse, two best-known films, a top award.
+Pattern: "Paresh Rawal biography: age 70, wife Swaroop Sampat, Hera Pheri and OMG films, Padma Shri, family and
+latest movies." Use only search words you have facts for (biography, age, wife/husband, family, movies, awards,
+net worth). Write it in the profile language. No quotes, emoji, hashtags, markdown, clickbait or words like
+"Discover", "Explore", "Learn about".
 
 tagline — one line of at most 100 characters about identity or achievement."""
 
@@ -921,6 +925,26 @@ async def call_ai(client: httpx.AsyncClient, prompt: str) -> dict:
 
 # ---- mandatory sections ----------------------------------------------------
 
+def _known(value: Any, limit: int) -> str | None:
+    v = _safe(value, limit)
+    return None if not v or v.strip().lower() in ("not publicly disclosed", "not disclosed", "unknown", "n/a") else v
+
+
+PERSONAL_GAP_KEYS = ("hometown", "religion", "education", "height", "netWorth")
+
+
+def personal_gaps(raw: dict) -> list[str]:
+    """Family / personal fields still empty (these are what editors notice first)."""
+    fam, pl = raw.get("familyDetails") or {}, raw.get("personalLife") or {}
+    return ([f"family.{k}" for k in ("father", "mother", "brother", "sister", "spouse", "children") if not _known(fam.get(k), 500)]
+            + [f"personal.{k}" for k in PERSONAL_GAP_KEYS if not _known(pl.get(k), 500)])
+
+
+def family_queries(name: str) -> list[str]:
+    return [f"{name} father mother brother sister wife children family",
+            f"{name} height religion hometown education net worth"]
+
+
 def missing_sections(raw: dict) -> list[str]:
     """Mandatory sections the first AI pass left empty."""
     missing = []
@@ -959,7 +983,7 @@ def _fill_dict(first: Any, second: Any, keys: tuple) -> dict:
     a = dict(first or {})
     b = second or {}
     for k in keys:
-        if not _clean(a.get(k)) and _clean(b.get(k)):
+        if not _known(a.get(k), 2000) and _known(b.get(k), 2000):    # "Not publicly disclosed" counts as empty
             a[k] = b[k]
     return a
 
@@ -1102,7 +1126,30 @@ def content_facts(raw: dict, wiki: dict, tmdb: dict | None) -> dict:
     }
 
 
-def make_meta(text: Any, name: str, tagline: str = "", bio: str = "") -> str | None:
+def meta_from_facts(name: str, f: dict, today: date | None = None) -> str:
+    """Click-friendly fallback built only from verified fields."""
+    today = today or date.today()
+    hindi = f.get("language") == "hi"
+    bits = []
+    born = str(f.get("Birthdate") or "")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", born) and not f.get("deathDate"):
+        y, m_, d = map(int, born.split("-"))
+        age = today.year - y - ((today.month, today.day) < (m_, d))
+        bits.append(f"उम्र {age} साल" if hindi else f"age {age}")
+    spouse = re.sub(r"\s*\(.*?\)", "", _clean((f.get("familyDetails") or {}).get("spouse"))).split(",")[0].strip()
+    if spouse:
+        pl = f.get("personalLife") or {}
+        word = "husband" if str(f.get("gender") or "").lower() == "female" else "wife"
+        bits.append(f"जीवनसाथी {spouse}" if hindi else (f"{word} {spouse}" if pl.get("maritalStatus") == " Married" else f"spouse {spouse}"))
+    films = [t.get("title") for t in (f.get("carrerTimeline") or []) if t.get("title")][-2:]
+    if films:
+        bits.append((" और ".join(films) + " जैसी फिल्में") if hindi else (" and ".join(films) + " films"))
+    tail = "परिवार, फिल्में और ताज़ा खबरें।" if hindi else "family, movies and latest news."
+    head = f"{name} की जीवनी" if hindi else f"{name} biography"
+    return f"{head}: {', '.join(bits)}, {tail}" if bits else f"{head}: {tail}"
+
+
+def make_meta(text: Any, name: str, tagline: str = "", bio: str = "", facts: dict | None = None) -> str | None:
     """A clean meta description of at most 160 characters: whole words, one sentence, starts with the name."""
     def tidy(t: str) -> str:
         t = re.sub(r"[#*_`\[\]\"“”]|\s+", lambda m: " " if m.group(0).isspace() else "", str(t or "")).strip()
@@ -1110,11 +1157,15 @@ def make_meta(text: Any, name: str, tagline: str = "", bio: str = "") -> str | N
 
     def fit(t: str) -> str:
         if len(t) <= 160:
-            return t if t.endswith((".", "!", "?")) or len(t) > 157 else t.rstrip(",;:- ") + "."
+            return t if t.endswith((".", "!", "?", "।")) or len(t) > 157 else t.rstrip(",;:- ") + "."
         cut = t[:157].rsplit(" ", 1)[0].rstrip(",;:-–— ")
         return cut + "."
 
     meta = tidy(text)
+    if len(meta) < 110 and facts is not None:  # too short to earn the click: build it from verified facts
+        built = tidy(meta_from_facts(name, facts))
+        if len(built) > len(meta):
+            meta = built
     if len(meta) < 70:                         # missing or too thin: build it from the tagline / bio
         plain = tidy(re.sub(r"^#+.*$", "", bio or "", flags=re.M))
         first = re.split(r"(?<=[.!?])\s", plain)[0] if plain else ""
@@ -1176,20 +1227,22 @@ def build_fields(raw: dict, name: str, language: str, wiki: dict, source_urls: s
 
     family_raw = raw.get("familyDetails") or {}
     family = {}
+    # Unknown = empty (never "Not publicly disclosed": a placeholder blocks later runs from filling the field).
     for k in FAMILY_KEYS:
-        family[k] = _safe(family_raw.get(k), 500) or NOT_DISCLOSED
-    if wiki.get("spouse") and family["spouse"] == NOT_DISCLOSED:
-        family["spouse"] = _safe(wiki["spouse"], 500) or NOT_DISCLOSED
+        v = _safe(family_raw.get(k), 500)
+        family[k] = None if not v or v == NOT_DISCLOSED else v
+    if wiki.get("spouse") and not family["spouse"]:
+        family["spouse"] = _safe(wiki["spouse"], 500)
 
     pl = raw.get("personalLife") or {}
     personal = {
         "maritalStatus": MARITAL.get(_clean(pl.get("maritalStatus")).lower()),
-        "religion": _safe(pl.get("religion"), 200) or NOT_DISCLOSED,
-        "hobbies": _safe(pl.get("hobbies"), 500) or NOT_DISCLOSED,
-        "education": _safe(pl.get("education"), 500) or NOT_DISCLOSED,
+        "religion": _known(pl.get("religion"), 200),
+        "hobbies": _known(pl.get("hobbies"), 500),
+        "education": _known(pl.get("education"), 500),
         "netWorth": _safe(pl.get("netWorth"), 100),
-        "hometown": _safe(pl.get("hometown"), 200) or NOT_DISCLOSED,
-        "nationality": _safe(pl.get("nationality"), 100) or NOT_DISCLOSED,
+        "hometown": _known(pl.get("hometown"), 200),
+        "nationality": _known(pl.get("nationality"), 100),
         "height": height_feet(pl.get("height")),
         "real_name": _safe(pl.get("real_name"), 200),
         # affairs and current_address are deliberately NOT generated (speculative / private).
@@ -1284,6 +1337,9 @@ def build_fields(raw: dict, name: str, language: str, wiki: dict, source_urls: s
     fields["faqs"] = faq_topup(faq_items, fields["name"], fields)
     if len(fields["faqs"]) < 5:
         notes.append(f"CHECK only {len(fields['faqs'])} FAQs could be written from verified facts.")
+    # Meta description: AI's line if it is long enough to earn the click, else built from the verified fields.
+    fields["metadescription"] = make_meta(raw.get("metadescription"), fields["name"], _clean(raw.get("tagline")), bio,
+                                          facts={**fields, "gender": "female" if (tmdb or {}).get("female") else ""})
     if not fields["metadescription"]:
         notes.append("MISSING meta description: editor must write it.")
 
@@ -1393,6 +1449,34 @@ async def write_profile(name: str, language: str, instructions: str, ident: tupl
             raw["filmography"] = {k: _merge(rfm.get(k), gfm.get(k), ("title",)) for k in ("movies", "web_series", "tv_shows")}
 
         raw = apply_extras(raw, extras)
+
+        # Family / personal still thin (e.g. father, siblings, hometown, height): one focused search round,
+        # within the 4-search limit, then a gap pass on those pages only.
+        gaps = personal_gaps(raw)
+        spare = MAX_SEARCHES - len(queries_for(name, real_tmdb))
+        report["personal_gaps"] = gaps
+        if len(gaps) >= 2 and spare > 0:
+            fq = family_queries(name)[:spare]
+            found = await asyncio.gather(*(search(client, q) for q in fq))
+            report["family_searches"] = len(fq)
+            urls = []
+            for batch in found:
+                for item in batch:
+                    u = item.get("url")
+                    if u and u not in seen and not _is_blocked(u) and u not in urls:
+                        urls.append(u)
+            texts = await asyncio.gather(*(read_page(client, u) for u in urls[:4]))
+            fam_src = [{"title": u.split("/")[2], "url": u, "text": t} for u, t in zip(urls, texts) if t]
+            if fam_src:
+                fam_text = "\n\n".join(f"[F{i + 1}] {x['title']} ({x['url']})\n{x['text']}" for i, x in enumerate(fam_src))
+                gap = await call_ai(client, GAP_PROMPT.replace("__NAME__", name).replace("__TODAY__", today)
+                                    .replace("__MISSING__", "familyDetails, personalLife (only the empty fields: "
+                                             + ", ".join(gaps) + ")")
+                                    .replace("__SOURCES__", fam_text + "\n\n" + src_text[:20000]))
+                raw["familyDetails"] = _fill_dict(raw.get("familyDetails"), gap.get("familyDetails"), FAMILY_KEYS)
+                raw["personalLife"] = _fill_dict(raw.get("personalLife"), gap.get("personalLife"), PERSONAL_KEYS)
+                report["sources"] += [{"title": x["title"], "url": x["url"]} for x in fam_src]
+                src_text += "\n\n" + fam_text
         # content pass: long biography + FAQs + meta description + tagline from the checked facts
         facts = content_facts(raw, wiki, tmdb)
         cprompt = (CONTENT_PROMPT.replace("__NAME__", name).replace("__LANGUAGE__", language or "English")

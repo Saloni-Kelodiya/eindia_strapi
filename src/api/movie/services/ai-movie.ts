@@ -9,6 +9,7 @@
 // - Hindi movie: new slug gets "-hindi"; cast is linked to the Hindi celebrity profile (Slug "<name>-hindi")
 //   and cast / crew / award names are in Hindi (the profile's name, else the writer's Hindi form).
 // - rating = the IMDb rating (OMDb), as a Rating record with that title, e.g. "8.1".
+// - tag = the film's tag (English title; hindi_name = Hindi title), found or created, so articles can link to it.
 // - Media: poster, backdrop, 10 cast photos and 5 crew photos are uploaded to the Media Library.
 // - Lookup records it may find or create (published): genre, language, release-year, age-rating, rating.
 // - Cast is linked to celebrity profiles that ALREADY exist (by tmdb_id, else exact name). Never created.
@@ -26,6 +27,7 @@ const LANGUAGE = 'api::language.language';
 const YEAR = 'api::release-year.release-year';
 const AGE = 'api::age-rating.age-rating';
 const RATING = 'api::rating.rating';
+const TAG = 'api::tag.tag';
 const MAX_CAST_PHOTOS = 10;
 const MAX_CREW_PHOTOS = 5;
 
@@ -87,6 +89,14 @@ export const fetchMovieFields = async (input: MovieInput): Promise<WriterResult>
     throw new MovieError(`Cannot reach the AI writer at ${writerUrl()}. Is it running? (${e?.message || e})`, 503);
   }
   const data: any = await res.json().catch(() => ({}));
+  if (res.status === 403) {
+    throw new MovieError(
+      process.env.AI_WRITER_SECRET
+        ? 'The AI writer rejected the secret: AI_WRITER_SECRET in .env and in ai-writer/.env are different. Make them the same (or remove it from ai-writer/.env) and restart Strapi.'
+        : 'AI_WRITER_SECRET is missing in .env. Add it (same value as in ai-writer/.env, if that file has one) and restart Strapi.',
+      502,
+    );
+  }
   if (res.status === 405 || (res.status === 404 && !data?.error)) {
     throw new MovieError('The AI writer does not have the movie endpoint yet. Update ai-writer (movie.py, main.py) and restart Strapi.', 502);
   }
@@ -179,6 +189,24 @@ const findOrCreate = async (strapi: any, uid: string, field: string, value: stri
   return doc.documentId as string;
 };
 
+/** The film's tag: found by English title (or slug), else created. A Hindi movie also fills the tag's empty hindi_name. */
+const findOrCreateMovieTag = async (strapi: any, english: string, hindi: string | null, created: string[]) => {
+  const name = String(english || '').trim();
+  if (!name) return null;
+  const docs = strapi.documents(TAG);
+  const slug = slugOf(name);
+  const found = (await docs.findFirst({ filters: { name: { $eqi: name } } })) || (await docs.findFirst({ filters: { slug } }));
+  if (found) {
+    if (hindi && DEVANAGARI.test(hindi) && !String(found.hindi_name || '').trim()) {
+      await docs.update({ documentId: found.documentId, data: { hindi_name: hindi } }).catch(() => {});
+    }
+    return found.documentId as string;
+  }
+  const doc = await docs.create({ data: { name, slug, ...(hindi && DEVANAGARI.test(hindi) ? { hindi_name: hindi } : {}) } });
+  created.push(`tag "${name}"`);
+  return doc.documentId as string;
+};
+
 const findCelebrity = (strapi: any, p: { tmdb_id?: string; name: string; name_en?: string }, lang: string) =>
   findCelebrityProfile(strapi, p, lang);
 
@@ -255,7 +283,8 @@ const findExisting = async (strapi: any, result: WriterResult, documentId?: stri
   const scope = inLanguage(result.fields?.language === 'hi' ? 'hi' : 'en');
   const docs = strapi.documents(UID);
   // faqs exist only in some copies of the schema: populate them when present, so editor FAQs are seen and kept.
-  const POPULATE = hasAttr(strapi, 'faqs') ? { ...BASE_POPULATE, faqs: true } : BASE_POPULATE;
+  const POPULATE: any = { ...BASE_POPULATE };
+  for (const k of ['faqs', 'tag']) if (hasAttr(strapi, k)) POPULATE[k] = true;
   if (documentId) return docs.findOne({ documentId, status: 'draft', populate: POPULATE });
   if (result.tmdb_id) {
     const hit = await docs.findFirst({ filters: { $and: [{ tmdb_id: String(result.tmdb_id) }, scope] }, status: 'draft', populate: POPULATE });
@@ -336,6 +365,10 @@ export const upsertMovie = async (strapi: any, result: WriterResult, opts: { ove
   }
   if (year && want('release_year')) { data.release_year = await findOrCreate(strapi, YEAR, 'title', year, created); filled.push('release_year'); }
   if (result.age_rating && want('age_rating')) { data.age_rating = await findOrCreate(strapi, AGE, 'title', result.age_rating, created); filled.push('age_rating'); }
+  if (hasAttr(strapi, 'tag') && want('tag')) {
+    const tag = await findOrCreateMovieTag(strapi, f.title_en || f.title || existing?.title, lang === 'hi' ? f.title : null, created);
+    if (tag) { data.tag = tag; filled.push('tag'); }
+  }
   if (result.imdb_rating && want('rating')) { data.rating = await findOrCreate(strapi, RATING, 'title', result.imdb_rating, created); filled.push('rating'); }
 
   // Cast and crew, with photos and links to existing celebrity profiles.

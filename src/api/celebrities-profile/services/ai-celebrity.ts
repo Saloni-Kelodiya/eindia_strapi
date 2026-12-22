@@ -63,6 +63,14 @@ export const fetchCelebrityFields = async (input: CelebrityInput): Promise<Write
     throw new CelebrityError(`Cannot reach the AI writer at ${writerUrl()}. Is it running? (${e?.message || e})`, 503);
   }
   const data: any = await res.json().catch(() => ({}));
+  if (res.status === 403) {
+    throw new CelebrityError(
+      process.env.AI_WRITER_SECRET
+        ? 'The AI writer rejected the secret: AI_WRITER_SECRET in .env and in ai-writer/.env are different. Make them the same (or remove it from ai-writer/.env) and restart Strapi.'
+        : 'AI_WRITER_SECRET is missing in .env. Add it (same value as in ai-writer/.env, if that file has one) and restart Strapi.',
+      502,
+    );
+  }
   if (res.status === 404 || res.status === 405) {
     throw new CelebrityError('The AI writer does not have the celebrity endpoint yet. Update ai-writer/main.py and restart.', 502);
   }
@@ -78,9 +86,11 @@ const slugOf = (name: string) =>
 // ---- emptiness -------------------------------------------------------------
 
 const META_KEYS = new Set(['id', '__component', 'documentId']);
+// Old runs wrote this placeholder; it counts as empty so a new run can fill the field.
+const PLACEHOLDERS = new Set(['not publicly disclosed', 'not disclosed', 'unknown', 'n/a']);
 export const isEmpty = (v: any): boolean => {
   if (v === null || v === undefined) return true;
-  if (typeof v === 'string') return v.trim() === '';
+  if (typeof v === 'string') return v.trim() === '' || PLACEHOLDERS.has(v.trim().toLowerCase());
   if (typeof v === 'number') return false;
   if (Array.isArray(v)) return v.length === 0;
   if (typeof v === 'object') {
@@ -109,6 +119,10 @@ export const mergeComponent = (existing: any, incoming: any, overwrite: boolean)
     const have = old[k];
     if (isEmpty(v)) continue;
     if (isEmpty(have) || (overwrite && !(v === NOT_DISCLOSED && have !== NOT_DISCLOSED))) out[k] = v;
+  }
+  // Remove old "Not publicly disclosed" placeholders that are still unknown.
+  for (const [k, have] of Object.entries(out)) {
+    if (typeof have === 'string' && PLACEHOLDERS.has(have.trim().toLowerCase())) out[k] = null;
   }
   return out;
 };

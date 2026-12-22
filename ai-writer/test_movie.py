@@ -239,4 +239,24 @@ TMDB_MOVIE["translations"] = {"translations": []}
 r = asyncio.run(m.write_movie("Test Film (2024)", "hi", with_awards=False))
 assert r["fields"]["title"] == "टेस्ट फिल्म" and any("written by AI" in n for n in r["notes"]), r["fields"]["title"]
 print("IMDB RATING + HINDI NAMES OK")
+# ---- 6) meta description fallback (from facts) + searches by need + upcoming cast
+F = {"releaseDate": "2025-12-05", "releaseType": "released", "genres": ["Action"], "imdb_rating": "8.4",
+     "cast": [{"actor_name": "Ranveer Singh"}, {"actor_name": "Akshaye Khanna"}], "crew": [{"name": "Aditya Dhar", "role": "Director"}],
+     "where_to_watch": [{"platform": "Netflix"}], "boxOffice": {"worldwideCollection": "₹1,300 crore"}}
+assert m.meta_ok("Short.", "Dhurandhar", F) == ("Dhurandhar (2025): Ranveer Singh's action film - cast, story, box office collection, "
+                                               "IMDb rating 8.4 and where to watch on Netflix.")
+U = {"releaseDate": "2026-11-08", "releaseType": "upcoming", "genres": ["Drama"],
+     "cast": [{"actor_name": "Ranbir Kapoor"}, {"actor_name": "Sai Pallavi"}], "crew": [{"name": "Nitesh Tiwari", "role": "Director"}]}
+assert m.meta_ok("", "Ramayana", U).endswith("releasing 8 November 2026.")
+assert m.meta_ok("", "रामायण", U, "hi").endswith("8 नवंबर 2026 को रिलीज़ होगी।")
+good = "Dhurandhar (2025): Ranveer Singh's spy thriller - cast, story, box office collection, IMDb rating and where to watch on Netflix."
+assert m.meta_ok(good, "Dhurandhar", F) == good
+assert m.queries_for("Ramayana", 2026, True, {"releaseType": "upcoming", "cast": []}) == [
+    "Ramayana 2026 film star cast actors and characters", "Ramayana 2026 film release date trailer cast announced"]
+assert m.missing_items({**U, "cast": U["cast"][:1]}) == ["duration", "country", "certification", "languages", "cast"]  # no box office / OTT
+got = m.apply_ai_facts({**m.EMPTY_FACTS, **U, "cast": [{"actor_name": "Ranbir Kapoor", "tmdb_id": "1", "photo_url": "x"}]},
+                       {"cast": [{"actor_name": "Ranbir Kapoor"}, {"actor_name": "Sai Pallavi", "characterName": "Sita"},
+                                 {"actor_name": "Yash", "characterName": "Ravana"}]}, TODAY, [])
+assert [(p["actor_name"], p.get("tmdb_id")) for p in got["cast"]] == [("Ranbir Kapoor", "1"), ("Sai Pallavi", ""), ("Yash", "")]
+print("META + UPCOMING CAST OK")
 print("ALL MOVIE TESTS OK")

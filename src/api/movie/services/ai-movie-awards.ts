@@ -40,6 +40,14 @@ const fetchAwards = async (input: { title: string; year?: string; tmdb_id?: stri
     throw new MovieAwardsError(`Cannot reach the AI writer at ${writerUrl()}. Is it running? (${e?.message || e})`, 503);
   }
   const data: any = await res.json().catch(() => ({}));
+  if (res.status === 403) {
+    throw new MovieAwardsError(
+      process.env.AI_WRITER_SECRET
+        ? 'The AI writer rejected the secret: AI_WRITER_SECRET in .env and in ai-writer/.env are different. Make them the same (or remove it from ai-writer/.env) and restart Strapi.'
+        : 'AI_WRITER_SECRET is missing in .env. Add it (same value as in ai-writer/.env, if that file has one) and restart Strapi.',
+      502,
+    );
+  }
   if (res.status === 404 || res.status === 405) {
     throw new MovieAwardsError('The AI writer does not have the movie awards endpoint yet. Update ai-writer and restart.', 502);
   }

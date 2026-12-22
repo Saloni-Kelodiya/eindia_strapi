@@ -10,8 +10,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   const C = strapi.documents('api::celebrities-profile.celebrities-profile');
   await C.create({ data: { name: 'Lead Star', Slug: 'lead-star', tmdb_id: '9', language: 'en' } });
   await C.create({ data: { name: 'लीड स्टार जी', Slug: 'lead-star-hindi', tmdb_id: '9', language: 'hi' } });   // Hindi profile
-  const POP = { rating: true, poster: true, backdrop: true, genres: true, languages: true, release_year: true, age_rating: true, cast: { populate: ['photo', 'celebrities_profile'] }, crewMembers: { populate: ['photo'] }, boxOffice: true, where_to_watch: true, award: true, celebrities_profiles: true };
-  const show = (m) => JSON.stringify({ lang: m.language, rating: m.rating?.title, title: m.title, slug: m.slug, tmdb: m.tmdb_id, date: m.releaseDate, type: m.releaseType, dur: m.duration, desc: (m.description||'').slice(0, 30), poster: !!m.poster, backdrop: !!m.backdrop,
+  const POP = { tag: true, rating: true, poster: true, backdrop: true, genres: true, languages: true, release_year: true, age_rating: true, cast: { populate: ['photo', 'celebrities_profile'] }, crewMembers: { populate: ['photo'] }, boxOffice: true, where_to_watch: true, award: true, celebrities_profiles: true };
+  const show = (m) => JSON.stringify({ tag: m.tag ? [m.tag.name, m.tag.hindi_name || null] : null, lang: m.language, rating: m.rating?.title, title: m.title, slug: m.slug, tmdb: m.tmdb_id, date: m.releaseDate, type: m.releaseType, dur: m.duration, desc: (m.description||'').slice(0, 30), poster: !!m.poster, backdrop: !!m.backdrop,
     genres: m.genres?.map((g) => g.name), langs: m.languages?.map((l) => l.language), year: m.release_year?.title, age: m.age_rating?.title,
     cast: m.cast?.map((c) => [c.actor_name, c.characterName, !!c.photo, c.celebrities_profile?.name || null]), crew: m.crewMembers?.map((c) => [c.name, c.role, c.photo?.length || 0]),
     awardT: m.award?.map((a) => [a.title, a.category, a.name]), box: m.boxOffice, ott: m.where_to_watch?.map((w) => w.platform), award: m.award?.length, celebs: m.celebrities_profiles?.map((c) => c.name) });
