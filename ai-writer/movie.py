@@ -570,51 +570,16 @@ def brief(f: dict) -> str:
     return json.dumps({k: v for k, v in keep.items() if v not in (None, "", [], {})}, ensure_ascii=False)
 
 
-MONTHS_EN = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
-             "November", "December")
-MONTHS_HI = ("जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर")
+from seo_meta import nice_date, movie_meta  # noqa: E402,F401  (CTR / SEO meta descriptions)
 
 
-def nice_date(iso: Any, language: str = "en") -> str:
-    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", str(iso or ""))
-    if not m:
-        return str(iso or "")
-    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    return f"{d} {(MONTHS_HI if language == 'hi' else MONTHS_EN)[mo - 1]} {y}"
-
-
-def movie_meta(f: dict, title: str, language: str = "en") -> str:
-    """Click-friendly meta description from verified facts only (fallback when the AI line is weak)."""
-    hindi = language == "hi"
-    year = str(f.get("releaseDate") or "")[:4]
-    leads = [p.get("actor_name") for p in (f.get("cast") or [])[:2] if p.get("actor_name")]
-    director = next((p.get("name") for p in f.get("crew") or [] if p.get("role") == "Director"), "")
-    genre = ((f.get("genres") or [""])[0] or "").lower()
-    if f.get("releaseType") == "upcoming":
-        when = nice_date(f.get("releaseDate"), language)
-        if hindi:
-            who = f"{' और '.join(leads)} स्टारर " if leads else ""
-            return f"{title} रिलीज़ डेट, कास्ट और ट्रेलर: {who}फिल्म" + (f" {when} को रिलीज़ होगी।" if when else " की पूरी जानकारी।")
-        who = f": {' and '.join(leads)} star" + (f" in {director}'s {genre} film" if director else f" in this {genre} film") if leads else ""
-        return f"{title} release date, cast and trailer{who}" + (f", releasing {when}." if when else ".")
-    ott = [w.get("platform") for w in f.get("where_to_watch") or [] if w.get("platform") and w.get("platform") != "Theaters"][:1]
-    box = (f.get("boxOffice") or {}).get("worldwideCollection")
-    if hindi:
-        bits = ["कास्ट", "कहानी"] + (["बॉक्स ऑफिस कलेक्शन"] if box else []) + (["IMDb रेटिंग"] if f.get("imdb_rating") else [])
-        lead = f" {' और '.join(leads)} की" if leads else ""
-        return f"{title} ({year}):{lead} फिल्म की {', '.join(bits)}" + (f" और {ott[0]} पर कहां देखें।" if ott else " की पूरी जानकारी।")
-    head = f"{title} ({year})" if year else title
-    who = f": {leads[0]}'s {genre} film" if leads and genre else (f": {' and '.join(leads)}" if leads else "")
-    bits = ["cast", "story"] + (["box office collection"] if box else []) + ([f"IMDb rating {f['imdb_rating']}"] if f.get("imdb_rating") else [])
-    return f"{head}{who} - {', '.join(bits)}" + (f" and where to watch on {ott[0]}." if ott else ".")
-
-
-def meta_ok(text: Any, title: str, f: dict | None = None, language: str = "en") -> str | None:
-    t = re.sub(r"\s+", " ", re.sub(r"[#*_`\"“”]", "", str(text or ""))).strip()
-    if len(t) < 110 and f is not None:           # too short to earn the click: build it from verified facts
-        built = movie_meta(f, title, language)
-        if len(built) > len(t):
-            t = built
+def meta_ok(text: Any, title: str, f: dict | None = None, language: str = "en",
+            notes: list[str] | None = None) -> str | None:
+    import seo_meta
+    t = seo_meta.tidy(text)
+    if f is not None:
+        # CTR / SEO check: starts with the title, 120-158 chars, >= 3 search words, no filler. Else built from facts.
+        t = seo_meta.choose(t, title, movie_meta(f, title, language), seo_meta.MOVIE_INTENTS, language, notes)
     if not t:
         return None
     if not norm(t).startswith(norm(title)[:20]):
@@ -834,7 +799,7 @@ async def write_movie(name: str, language: str, instructions: str = "", with_awa
         "country": f.get("country") or None,
         "trailer_id": f.get("trailer_id"),
         "description": description or None,
-        "metadescription": meta_ok(content.get("metadescription"), display_title, {**f, "cast": cast, "crew": crew}, language),
+        "metadescription": meta_ok(content.get("metadescription"), display_title, {**f, "cast": cast, "crew": crew}, language, notes),
         "faqs": clean_faqs(content.get("faqs")),
         "boxOffice": [box] if box else [],
         "where_to_watch": f.get("where_to_watch") or [],

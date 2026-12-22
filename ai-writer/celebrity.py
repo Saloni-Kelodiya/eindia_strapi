@@ -970,9 +970,7 @@ async def hindi_profile(fields: dict, english_name: str, hindi_name: str, notes:
     meta = out.get("metadescription") or ""
     if name_hi and english_name and english_name in meta:
         meta = meta.replace(english_name, name_hi)
-    elif name_hi and meta and name_hi not in meta:
-        meta = f"{name_hi}: {meta}"
-    out["metadescription"] = make_meta(meta, name_hi) if meta else meta
+    out["metadescription"] = make_meta(meta, name_hi or english_name, facts=out, notes=notes)
     return out
 
 
@@ -1178,29 +1176,13 @@ def content_facts(raw: dict, wiki: dict, tmdb: dict | None) -> dict:
 
 
 def meta_from_facts(name: str, f: dict, today: date | None = None) -> str:
-    """Click-friendly fallback built only from verified fields."""
-    today = today or date.today()
-    hindi = f.get("language") == "hi"
-    bits = []
-    born = str(f.get("Birthdate") or "")
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", born) and not f.get("deathDate"):
-        y, m_, d = map(int, born.split("-"))
-        age = today.year - y - ((today.month, today.day) < (m_, d))
-        bits.append(f"उम्र {age} साल" if hindi else f"age {age}")
-    spouse = re.sub(r"\s*\(.*?\)", "", _clean((f.get("familyDetails") or {}).get("spouse"))).split(",")[0].strip()
-    if spouse:
-        pl = f.get("personalLife") or {}
-        word = "husband" if str(f.get("gender") or "").lower() == "female" else "wife"
-        bits.append(f"जीवनसाथी {spouse}" if hindi else (f"{word} {spouse}" if pl.get("maritalStatus") == " Married" else f"spouse {spouse}"))
-    films = [t.get("title") for t in (f.get("carrerTimeline") or []) if t.get("title")][-2:]
-    if films:
-        bits.append((" और ".join(films) + " जैसी फिल्में") if hindi else (" and ".join(films) + " films"))
-    tail = "परिवार, फिल्में और ताज़ा खबरें।" if hindi else "family, movies and latest news."
-    head = f"{name} की जीवनी" if hindi else f"{name} biography"
-    return f"{head}: {', '.join(bits)}, {tail}" if bits else f"{head}: {tail}"
+    """Click-friendly meta description from verified fields only (seo_meta.celebrity_meta)."""
+    import seo_meta
+    return seo_meta.celebrity_meta(name, f, today)
 
 
-def make_meta(text: Any, name: str, tagline: str = "", bio: str = "", facts: dict | None = None) -> str | None:
+def make_meta(text: Any, name: str, tagline: str = "", bio: str = "", facts: dict | None = None,
+              notes: list[str] | None = None) -> str | None:
     """A clean meta description of at most 160 characters: whole words, one sentence, starts with the name."""
     def tidy(t: str) -> str:
         t = re.sub(r"[#*_`\[\]\"“”]|\s+", lambda m: " " if m.group(0).isspace() else "", str(t or "")).strip()
@@ -1213,10 +1195,11 @@ def make_meta(text: Any, name: str, tagline: str = "", bio: str = "", facts: dic
         return cut + "."
 
     meta = tidy(text)
-    if len(meta) < 110 and facts is not None:  # too short to earn the click: build it from verified facts
-        built = tidy(meta_from_facts(name, facts))
-        if len(built) > len(meta):
-            meta = built
+    if facts is not None:
+        # CTR / SEO check: starts with the name, 120-158 chars, >= 3 search words, no filler. Else built from facts.
+        import seo_meta
+        meta = seo_meta.choose(meta, name, meta_from_facts(name, facts), seo_meta.CELEB_INTENTS,
+                               facts.get("language") or "en", notes)
     if len(meta) < 70:                         # missing or too thin: build it from the tagline / bio
         plain = tidy(re.sub(r"^#+.*$", "", bio or "", flags=re.M))
         first = re.split(r"(?<=[.!?])\s", plain)[0] if plain else ""
@@ -1390,7 +1373,8 @@ def build_fields(raw: dict, name: str, language: str, wiki: dict, source_urls: s
         notes.append(f"CHECK only {len(fields['faqs'])} FAQs could be written from verified facts.")
     # Meta description: AI's line if it is long enough to earn the click, else built from the verified fields.
     fields["metadescription"] = make_meta(raw.get("metadescription"), fields["name"], _clean(raw.get("tagline")), bio,
-                                          facts={**fields, "gender": "female" if (tmdb or {}).get("female") else ""})
+                                          facts={**fields, "gender": "female" if (tmdb or {}).get("female") else ""},
+                                          notes=notes)
     if not fields["metadescription"]:
         notes.append("MISSING meta description: editor must write it.")
 

@@ -145,8 +145,17 @@ facts = {"Birthdate": "1955-05-30", "familyDetails": {"spouse": "Swaroop Sampat 
 from datetime import date as _d
 meta = c.make_meta("Paresh Rawal is an actor.", "Paresh Rawal", facts=facts)
 age = _d.today().year - 1955 - ((_d.today().month, _d.today().day) < (5, 30))
-assert meta == f"Paresh Rawal biography: age {age}, wife Swaroop Sampat, Hera Pheri and OMG films, family, movies and latest news.", meta
-assert c.make_meta("", "परेश रावल", facts={**facts, "language": "hi"}).endswith("खबरें।")
+assert meta == f"Paresh Rawal biography: age {age}, wife Swaroop Sampat, Hera Pheri and OMG films, net worth, family and latest movies.", meta
+assert c.make_meta("", "परेश रावल", facts={**facts, "language": "hi"}).endswith("परिवार और ताज़ा फिल्में।")
+import seo_meta
+# a long but generic AI line fails the CTR check (few search words) and is rebuilt from facts, with a note
+notes = []
+generic = "Paresh Rawal is a well-known Indian actor and politician who has worked in many Hindi films over several decades now."
+assert seo_meta.check(generic, "Paresh Rawal", seo_meta.CELEB_INTENTS, "en")
+assert c.make_meta(generic, "Paresh Rawal", facts=facts, notes=notes).startswith("Paresh Rawal biography: age")
+assert any("Meta description rebuilt" in n for n in notes)
+assert seo_meta.check("Discover Paresh Rawal biography: age, wife, family, movies, net worth and more about the veteran actor of Hindi cinema.",
+                      "Paresh Rawal", seo_meta.CELEB_INTENTS, "en")                     # filler + wrong start
 good = "Paresh Rawal biography: age 71, wife Swaroop Sampat, Hera Pheri and OMG films, Padma Shri winner, family, net worth and latest movies."
 assert c.make_meta(good, "Paresh Rawal", facts=facts) == good                     # a good AI line is kept
 print("META OK")
