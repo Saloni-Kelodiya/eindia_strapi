@@ -277,7 +277,7 @@ async def tmdb_lookup(client: httpx.AsyncClient, name: str, ident: tuple[str, st
         if not pid:
             return None
         person = await tmdb_get(client, f"/person/{pid}",
-                                append_to_response="movie_credits,tv_credits,external_ids,images")
+                                append_to_response="movie_credits,tv_credits,external_ids,images,tagged_images")
         return await tmdb_facts(client, person, date.today()) if person else None
     except Exception as e:  # noqa: BLE001
         _problem(f"TMDB not reachable ({_err(e)}). Some Indian networks block themoviedb.org: try another network or a VPN/DNS change")
@@ -405,7 +405,7 @@ def family_from_relatives(relatives: list[dict]) -> dict:
 
 async def wikidata_facts(client: httpx.AsyncClient, qid: str, today: date, light: bool = False) -> dict | None:
     ent = ((await _wd(client, WD_API, action="wbgetentities", ids=qid, props="claims|labels|sitelinks",
-                      languages="en")).get("entities") or {}).get(qid)
+                      languages="en|hi")).get("entities") or {}).get(qid)
     if not ent:
         return None
     name = _clean(((ent.get("labels") or {}).get("en") or {}).get("value"), 150)
@@ -484,7 +484,9 @@ async def wikidata_facts(client: httpx.AsyncClient, qid: str, today: date, light
             socials.append({"platform": platform, "username": handle, "profileurl": base.format(quote(handle)),
                             "official_source": "Wikidata"})
 
+    name_hi = _clean(((ent.get("labels") or {}).get("hi") or {}).get("value"), 150)
     return {"id": qid, "tmdb_id": (_claim(ent, "P4985") or [None])[0], "source": "Wikidata", "name": name, "url": url,
+            "name_hi": name_hi if DEVANAGARI.search(name_hi) else "",
             "imdb_id": (_claim(ent, "P345") or [None])[0], "popularity": 0, "also_known_as": [],
             "avatar_url": _commons_file_url(photo, 500) if photo else None,
             "bg_url": _commons_file_url(bg, 1000) if bg else None,
@@ -595,12 +597,14 @@ async def tmdb_facts(client: httpx.AsyncClient, person: dict, today: date) -> di
     profiles = sorted((person.get("images") or {}).get("profiles") or [],
                       key=lambda i: (i.get("vote_average") or 0, i.get("width") or 0), reverse=True)
     main = person.get("profile_path")
-    bg = next((i["file_path"] for i in profiles if i.get("file_path") and i["file_path"] != main), None)
+    # Background poster must be 16:9: a backdrop still the person is tagged in (profile photos are 2:3). None = empty.
+    bg = backdrop_16x9((person.get("tagged_images") or {}).get("results") or [])
     return {"id": pid, "tmdb_id": str(pid), "source": "TMDB", "name": _clean(person.get("name"), 150), "url": url,
             "imdb_id": ext.get("imdb_id"), "popularity": person.get("popularity") or 0,
             "also_known_as": [_clean(a, 150) for a in (person.get("also_known_as") or [])][:5],
             "avatar_url": IMG + "w500" + main if main else None,
-            "bg_url": IMG + "w780" + bg if bg else None,
+            "bg_url": IMG + "w1280" + bg if bg else None,
+            "name_hi": next((_clean(a, 150) for a in person.get("also_known_as") or [] if DEVANAGARI.search(str(a))), ""),
             "professions": tmdb_professions(person),
             "costars": [], "female": person.get("gender") == 1,
             "biography": _clean(person.get("biography"), 3000),
@@ -924,6 +928,53 @@ async def call_ai(client: httpx.AsyncClient, prompt: str) -> dict:
 
 
 # ---- mandatory sections ----------------------------------------------------
+
+DEVANAGARI = re.compile(r"[\u0900-\u097F]")
+
+
+def backdrop_16x9(images: list[dict]) -> str | None:
+    """Best TMDB image with a 16:9 shape (aspect 1.70-1.85), backdrops first; None when there is none."""
+    ok = [i for i in images if i.get("file_path") and 1.70 <= float(i.get("aspect_ratio") or 0) <= 1.85]
+    ok.sort(key=lambda i: (i.get("image_type") == "backdrop", i.get("vote_average") or 0, i.get("width") or 0), reverse=True)
+    return ok[0]["file_path"] if ok else None
+
+
+HINDI_PERSONAL = ("religion", "hobbies", "education", "netWorth", "hometown", "nationality", "current_address",
+                  "affairs", "real_name")      # maritalStatus is a fixed list, height stays 5'8"
+
+
+async def hindi_profile(fields: dict, english_name: str, hindi_name: str, notes: list[str]) -> dict:
+    """Hindi profile: name, family, personal life and award names in Hindi.
+    Name: TMDB / Wikidata Hindi name first, AI otherwise. English name kept in name_en (slug, tag, lookups)."""
+    from hindi import to_hindi                     # hindi.py imports this module
+    fam, pl = dict(fields.get("familyDetails") or {}), dict(fields.get("personalLife") or {})
+    awards = [dict(a) for a in fields.get("awards") or []]
+    texts = [english_name if not DEVANAGARI.search(hindi_name or "") else None]
+    texts += [fam.get(k) for k in FAMILY_KEYS] + [pl.get(k) for k in HINDI_PERSONAL]
+    for a in awards:
+        texts += [a.get("name"), a.get("category"), a.get("project")]
+    hi = await to_hindi(texts, notes, "profile texts")
+    tr = lambda t: hi.get(t.strip(), t) if isinstance(t, str) and t.strip() else t  # noqa: E731
+    name_hi = hindi_name if DEVANAGARI.search(hindi_name or "") else tr(english_name)
+    if name_hi and name_hi != english_name and not DEVANAGARI.search(hindi_name or ""):
+        notes.append(f"CHECK Hindi name \"{name_hi}\" was written by AI (TMDB / Wikidata have no Hindi name)")
+    for k in FAMILY_KEYS:
+        fam[k] = tr(fam.get(k))
+    for k in HINDI_PERSONAL:
+        pl[k] = tr(pl.get(k))
+    for a in awards:
+        for k in ("name", "category", "project"):
+            a[k] = tr(a.get(k))
+    out = {**fields, "name": name_hi or english_name, "name_en": english_name,
+           "familyDetails": fam, "personalLife": pl, "awards": awards}
+    meta = out.get("metadescription") or ""
+    if name_hi and english_name and english_name in meta:
+        meta = meta.replace(english_name, name_hi)
+    elif name_hi and meta and name_hi not in meta:
+        meta = f"{name_hi}: {meta}"
+    out["metadescription"] = make_meta(meta, name_hi) if meta else meta
+    return out
+
 
 def _known(value: Any, limit: int) -> str | None:
     v = _safe(value, limit)
@@ -1506,6 +1557,9 @@ async def write_profile(name: str, language: str, instructions: str, ident: tupl
         wiki = {**wiki, "birthdate": wiki.get("birthdate") or tmdb.get("birthdate"),
                 "deathdate": wiki.get("deathdate") or tmdb.get("deathdate")}
     fields, notes = build_fields(raw, name, language, wiki, source_urls, tmdb)
+    if fields.get("language") == "hi":
+        english = fields.get("name") if not DEVANAGARI.search(fields.get("name") or "") else name
+        fields = await hindi_profile(fields, english, (tmdb or {}).get("name_hi") or (extras or {}).get("name_hi") or "", notes)
     report["tmdb"] = bool(tmdb and tmdb.get("source") == "TMDB")
     report["facts_source"] = (tmdb or {}).get("source")
     notes += [f"CHECK {p}" for p in PROBLEMS]

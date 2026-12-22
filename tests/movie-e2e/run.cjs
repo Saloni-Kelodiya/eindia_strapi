@@ -17,6 +17,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
     awardT: m.award?.map((a) => [a.title, a.category, a.name]), box: m.boxOffice, ott: m.where_to_watch?.map((w) => w.platform), award: m.award?.length, celebs: m.celebrities_profiles?.map((c) => c.name) });
   const r1 = await generateMovieDraft(strapi, { name: 'Test Film', overwrite: false });
   console.log('1', r1.action, 'filled=', r1.filled.join(','), '\n  notes=', r1.notes.join(' | '));
+  console.log('  backdrop 16:9 check:', r1.filled.includes('backdrop') ? 'SAVED (wrong)' : 'skipped', '|', r1.notes.find((n) => n.startsWith('SKIPPED backdrop')));
   console.log('  saved', show(await docs.findOne({ documentId: r1.documentId, populate: POP })));
   // 2) run again: found by tmdb_id, nothing overwritten
   await docs.update({ documentId: r1.documentId, data: { duration: '2h 34m (editor)' } });
@@ -39,6 +40,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   // 6) Hindi movie: a separate entry, Hindi names, linked to the "-hindi" profile
   const r6 = await generateMovieDraft(strapi, { name: 'Test Film', language: 'hi' });
   const m6 = await docs.findOne({ documentId: r6.documentId, populate: POP });
+  console.log('6 hindi backdrop (16:9) saved =', r6.filled.includes('backdrop'));
   console.log('6 hindi', r6.action, 'separate entry =', r6.documentId !== r1.documentId, '\n  saved', show(m6));
   const r7 = await generateMovieDraft(strapi, { name: 'Test Film', language: 'hi' });
   console.log('7 hindi re-run finds the Hindi entry =', r7.documentId === r6.documentId, r7.action);

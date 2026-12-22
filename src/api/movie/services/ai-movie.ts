@@ -19,6 +19,7 @@
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { assertAspect, ShapeError, SIXTEEN_NINE } from '../../../utils/image-shape';
 import { DEVANAGARI, findCelebrityProfile, inLanguage } from '../../../utils/celebrity-lookup';
 
 const UID = 'api::movie.movie';
@@ -124,13 +125,14 @@ export const isEmpty = (v: any): boolean => {
 
 // ---- media -----------------------------------------------------------------
 
-const uploadFromUrl = async (strapi: any, url: string, name: string): Promise<number | null> => {
+const uploadFromUrl = async (strapi: any, url: string, name: string, aspect?: number): Promise<number | null> => {
   const res = await fetch(url, {
     signal: AbortSignal.timeout(30000),
     headers: { 'User-Agent': 'EntertainIndia-AIWriter/1.0 (entertainindia.in@gmail.com)' },
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
+  if (aspect) await assertAspect(buf, aspect); // backdrops: only a real 16:9 image, else the field stays empty
   const mime = res.headers.get('content-type') || 'image/jpeg';
   const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
   const fileName = `${name}.${ext}`;
@@ -155,16 +157,18 @@ const uploadFromUrl = async (strapi: any, url: string, name: string): Promise<nu
   }
 };
 
-const uploadMany = async (strapi: any, jobs: { url: string; name: string }[], notes: string[]) => {
+const uploadMany = async (strapi: any, jobs: { url: string; name: string; aspect?: number; field?: string }[], notes: string[]) => {
   const out: (number | null)[] = new Array(jobs.length).fill(null);
   let next = 0;
   const worker = async () => {
     while (next < jobs.length) {
       const i = next++;
       try {
-        out[i] = await uploadFromUrl(strapi, jobs[i].url, jobs[i].name);
+        out[i] = await uploadFromUrl(strapi, jobs[i].url, jobs[i].name, jobs[i].aspect);
       } catch (e: any) {
-        notes.push(`MEDIA_FAIL ${jobs[i].name}: ${e?.message || e}`);
+        notes.push(e instanceof ShapeError
+          ? `SKIPPED ${jobs[i].field || jobs[i].name}: ${e.message}; left empty (only 16:9 images are used).`
+          : `MEDIA_FAIL ${jobs[i].name}: ${e?.message || e}`);
       }
     }
   };
@@ -343,9 +347,9 @@ export const upsertMovie = async (strapi: any, result: WriterResult, opts: { ove
 
   // Poster and backdrop.
   const media = result.media || {};
-  const mediaJobs: { field: string; url: string; name: string }[] = [];
+  const mediaJobs: { field: string; url: string; name: string; aspect?: number }[] = [];
   if (media.poster_url && want('poster')) mediaJobs.push({ field: 'poster', url: media.poster_url, name: `${base}-poster` });
-  if (media.backdrop_url && want('backdrop')) mediaJobs.push({ field: 'backdrop', url: media.backdrop_url, name: `${base}-backdrop` });
+  if (media.backdrop_url && want('backdrop')) mediaJobs.push({ field: 'backdrop', url: media.backdrop_url, name: `${base}-backdrop`, aspect: SIXTEEN_NINE });
   const mediaIds = await uploadMany(strapi, mediaJobs, notes);
   mediaJobs.forEach((j, k) => { if (mediaIds[k]) { data[j.field] = mediaIds[k]; filled.push(j.field); } });
   if (!media.poster_url && isEmpty(existing?.poster)) notes.push('MISSING poster: upload it manually (required to publish).');
