@@ -243,8 +243,11 @@ print("IMDB RATING + HINDI NAMES OK")
 F = {"releaseDate": "2025-12-05", "releaseType": "released", "genres": ["Action"], "imdb_rating": "8.4",
      "cast": [{"actor_name": "Ranveer Singh"}, {"actor_name": "Akshaye Khanna"}], "crew": [{"name": "Aditya Dhar", "role": "Director"}],
      "where_to_watch": [{"platform": "Netflix"}], "boxOffice": {"worldwideCollection": "₹1,300 crore"}}
-assert m.meta_ok("Short.", "Dhurandhar", F) == ("Dhurandhar (2025): Ranveer Singh's action film - cast, story, box office collection, "
-                                               "IMDb rating 8.4 and where to watch on Netflix.")
+assert m.meta_ok("Short.", "Dhurandhar", F) == ("Dhurandhar (2025): Ranveer Singh and Akshaye Khanna in an action film - cast, story, "
+                                               "box office collection, IMDb rating and where to watch on Netflix.")
+import seo_meta
+hi_meta = m.meta_ok("", "धुरंधर", F, "hi")
+assert "एक्शन" in hi_meta and not seo_meta.check(hi_meta, "धुरंधर", seo_meta.MOVIE_INTENTS, "hi"), hi_meta     # Hindi genre, passes check
 U = {"releaseDate": "2026-11-08", "releaseType": "upcoming", "genres": ["Drama"],
      "cast": [{"actor_name": "Ranbir Kapoor"}, {"actor_name": "Sai Pallavi"}], "crew": [{"name": "Nitesh Tiwari", "role": "Director"}]}
 assert m.meta_ok("", "Ramayana", U).endswith("releasing 8 November 2026.")
