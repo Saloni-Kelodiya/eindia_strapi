@@ -15,6 +15,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { assertAspect, ShapeError, SIXTEEN_NINE } from '../../../utils/image-shape';
+import { findOrCreateNamed } from '../../../utils/find-or-create';
 import { findCelebrityProfile } from '../../../utils/celebrity-lookup';
 
 const UID = 'api::celebrities-profile.celebrities-profile';
@@ -197,8 +198,7 @@ const findOrCreateTag = async (strapi: any, name: string, hindi?: string | null)
     }
     return existing.documentId;
   }
-  const created = await strapi.documents(TAG).create({ data: { name, slug: slugOf(name), ...(hi ? { hindi_name: hi } : {}) } });
-  return created.documentId;
+  return (await findOrCreateNamed(strapi, TAG, name, { slug: slugOf(name), ...(hi ? { hindi_name: hi } : {}) })) as string;
 };
 
 // Profession is the ONLY record type this automation may create.

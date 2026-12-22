@@ -1,4 +1,5 @@
 import { factories } from '@strapi/strapi';
+import { findOrCreateNamed } from '../../../utils/find-or-create';
 import fs from 'fs/promises';
 import http from 'http';
 import https from 'https';
@@ -381,13 +382,12 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
 
     const tagIds: string[] = [];
     for (const name of splitList(doc.tags)) {
-      let tag = await this.findByName('api::tag.tag', name);
-      if (!tag) {
-        tag = (await strapi.documents('api::tag.tag').create({
-          data: { name, slug: await this.uniqueSlugFor('api::tag.tag', name) } as any,
-        })) as any;
-      }
-      if (tag && !tagIds.includes(tag.documentId)) tagIds.push(tag.documentId);
+      // safe when another draft creates the same new tag at the same moment ("name must be unique")
+      const tagId = await findOrCreateNamed(strapi, 'api::tag.tag', name, async () => ({
+        slug: await this.uniqueSlugFor('api::tag.tag', name),
+      }));
+      if (!tagId) warnings.push(`Tag "${name}" could not be added (a tag with almost the same name exists) - add it in the Article`);
+      else if (!tagIds.includes(tagId)) tagIds.push(tagId);
     }
     const genreIds: string[] = [];
     for (const name of splitList(doc.genres)) {

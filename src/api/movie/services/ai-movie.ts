@@ -20,6 +20,7 @@ import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
 import { assertAspect, ShapeError, SIXTEEN_NINE } from '../../../utils/image-shape';
+import { findOrCreateNamed } from '../../../utils/find-or-create';
 import { DEVANAGARI, findCelebrityProfile, inLanguage } from '../../../utils/celebrity-lookup';
 
 const UID = 'api::movie.movie';
@@ -188,9 +189,10 @@ const findOrCreate = async (strapi: any, uid: string, field: string, value: stri
   if (found) return found.documentId as string;
   const data: any = { [field]: name };
   if (strapi.contentTypes?.[uid]?.attributes?.slug || !strapi.contentTypes) data.slug = slugOf(name);
-  const doc = await strapi.documents(uid).create({ data, status: 'published' });
-  created.push(`${uid.split('.').pop()} "${name}"`);
-  return doc.documentId as string;
+  const { [field]: _, ...rest } = data;
+  const id = await findOrCreateNamed(strapi, uid, name, rest, { field, status: 'published' });
+  if (id) created.push(`${uid.split('.').pop()} "${name}"`);
+  return id;
 };
 
 /** The film's tag: found by English title (or slug), else created. A Hindi movie also fills the tag's empty hindi_name. */
@@ -206,9 +208,9 @@ const findOrCreateMovieTag = async (strapi: any, english: string, hindi: string 
     }
     return found.documentId as string;
   }
-  const doc = await docs.create({ data: { name, slug, ...(hindi && DEVANAGARI.test(hindi) ? { hindi_name: hindi } : {}) } });
-  created.push(`tag "${name}"`);
-  return doc.documentId as string;
+  const id = await findOrCreateNamed(strapi, TAG, name, { slug, ...(hindi && DEVANAGARI.test(hindi) ? { hindi_name: hindi } : {}) });
+  if (id) created.push(`tag "${name}"`);
+  return id;
 };
 
 const findCelebrity = (strapi: any, p: { tmdb_id?: string; name: string; name_en?: string }, lang: string) =>
