@@ -17,8 +17,11 @@ print("IDENT OK")
 PERSON = {
     "id": 77, "name": "Test Star", "gender": 1, "known_for_department": "Acting", "popularity": 30,
     "biography": "Test Star is an Indian actress.", "birthday": "1987-03-03", "deathday": None,
-    "place_of_birth": "Mumbai, India", "profile_path": "/main.jpg", "also_known_as": ["TS"],
+    "place_of_birth": "Mumbai, India", "profile_path": "/main.jpg", "also_known_as": ["TS", "टेस्ट स्टार"],
     "images": {"profiles": [{"file_path": "/main.jpg", "vote_average": 5}, {"file_path": "/second.jpg", "vote_average": 4}]},
+    "tagged_images": {"results": [{"file_path": "/portrait.jpg", "aspect_ratio": 0.667, "image_type": "profile", "vote_average": 9},
+                                  {"file_path": "/still.jpg", "aspect_ratio": 1.778, "image_type": "still", "vote_average": 6},
+                                  {"file_path": "/wide.jpg", "aspect_ratio": 1.778, "image_type": "backdrop", "vote_average": 5}]},
     "movie_credits": {
         "cast": [{"id": 1, "title": "First Hit", "release_date": "2013-04-26", "poster_path": "/p1.jpg", "popularity": 20},
                  {"id": 2, "title": "Big Film", "release_date": "2018-08-31", "poster_path": "/p2.jpg", "popularity": 30},
@@ -52,7 +55,9 @@ async def run_lookup():
 t = asyncio.run(run_lookup())
 assert t["id"] == 77 and t["imdb_id"] == "nm1234567"
 assert t["avatar_url"] == "https://image.tmdb.org/t/p/w500/main.jpg"
-assert t["bg_url"] == "https://image.tmdb.org/t/p/w780/second.jpg"            # a different image than the avatar
+assert t["bg_url"] == "https://image.tmdb.org/t/p/w1280/wide.jpg"            # 16:9 backdrop, never the 2:3 profile photo
+assert t["name_hi"] == "टेस्ट स्टार"                                             # Hindi name from TMDB also_known_as
+assert c.backdrop_16x9([{"file_path": "/p.jpg", "aspect_ratio": 0.667}]) is None  # no 16:9 image -> empty
 assert t["professions"] == ["Actress", "Singer"]                               # producer done once: not listed
 assert t["costars"] == [] and t["female"] is True     # co-stars are no longer collected (no extra TMDB calls)
 assert [m["poster_url"] for m in t["movies"]] == ["https://image.tmdb.org/t/p/w342/p1.jpg", "https://image.tmdb.org/t/p/w342/p2.jpg"]
@@ -145,4 +150,27 @@ assert c.make_meta("", "परेश रावल", facts={**facts, "language": 
 good = "Paresh Rawal biography: age 71, wife Swaroop Sampat, Hera Pheri and OMG films, Padma Shri winner, family, net worth and latest movies."
 assert c.make_meta(good, "Paresh Rawal", facts=facts) == good                     # a good AI line is kept
 print("META OK")
+# 10) Hindi profile: name, family, personal life, award names in Hindi (verified Hindi name wins)
+import hindi
+SEEN = []
+async def fake_to_hindi(texts, notes, what):
+    SEEN.extend(t for t in texts if t)
+    return {"Salim Khan": "सलीम खान", "Mumbai": "मुंबई", "Hindu": "हिंदू", "Filmfare Awards": "फिल्मफेयर अवॉर्ड्स",
+            "Best Actor": "सर्वश्रेष्ठ अभिनेता", "Maine Pyar Kiya": "मैंने प्यार किया", "Salman Khan": "सलमान खान (AI)"}
+hindi.to_hindi = fake_to_hindi
+F = {"name": "Salman Khan", "language": "hi", "familyDetails": {"father": "Salim Khan", "mother": None},
+     "personalLife": {"maritalStatus": "Single", "hometown": "Mumbai", "religion": "Hindu", "height": "5'8\""},
+     "awards": [{"name": "Filmfare Awards", "category": "Best Actor", "project": "Maine Pyar Kiya", "year": "1990", "won": True}],
+     "metadescription": "Salman Khan biography: age 60, Maine Pyar Kiya and Dabangg films, family, movies and latest news."}
+notes = []
+h = asyncio.run(c.hindi_profile(F, "Salman Khan", "सलमान ख़ान", notes))
+assert h["name"] == "सलमान ख़ान" and h["name_en"] == "Salman Khan"           # TMDB / Wikidata Hindi name, not AI
+assert "Salman Khan" not in SEEN                                               # name not sent to AI when known
+assert h["familyDetails"]["father"] == "सलीम खान" and h["personalLife"]["hometown"] == "मुंबई"
+assert h["personalLife"]["maritalStatus"] == "Single" and h["personalLife"]["height"] == "5'8\""   # fixed list / number kept
+assert (h["awards"][0]["name"], h["awards"][0]["category"], h["awards"][0]["project"]) == ("फिल्मफेयर अवॉर्ड्स", "सर्वश्रेष्ठ अभिनेता", "मैंने प्यार किया")
+assert h["metadescription"].startswith("सलमान ख़ान biography")
+h2 = asyncio.run(c.hindi_profile(F, "Salman Khan", "", notes))
+assert h2["name"] == "सलमान खान (AI)" and any("written by AI" in n for n in notes)  # no verified Hindi name: AI + CHECK
+print("HINDI PROFILE OK")
 print("ALL CELEBRITY V2 TESTS OK")

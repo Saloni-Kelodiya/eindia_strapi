@@ -14,6 +14,7 @@
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { assertAspect, ShapeError, SIXTEEN_NINE } from '../../../utils/image-shape';
 import { findCelebrityProfile } from '../../../utils/celebrity-lookup';
 
 const UID = 'api::celebrities-profile.celebrities-profile';
@@ -129,7 +130,7 @@ export const mergeComponent = (existing: any, incoming: any, overwrite: boolean)
 
 // ---- media -----------------------------------------------------------------
 
-const uploadFromUrl = async (strapi: any, url: string, name: string): Promise<number | null> => {
+const uploadFromUrl = async (strapi: any, url: string, name: string, aspect?: number): Promise<number | null> => {
   // Wikimedia refuses downloads without a descriptive User-Agent.
   const res = await fetch(url, {
     signal: AbortSignal.timeout(30000),
@@ -137,6 +138,7 @@ const uploadFromUrl = async (strapi: any, url: string, name: string): Promise<nu
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const buf = Buffer.from(await res.arrayBuffer());
+  if (aspect) await assertAspect(buf, aspect); // backdrops: only a real 16:9 image, else the field stays empty
   const mime = res.headers.get('content-type') || 'image/jpeg';
   const ext = mime.includes('png') ? 'png' : mime.includes('webp') ? 'webp' : 'jpg';
   const fileName = `${name}.${ext}`;
@@ -163,16 +165,18 @@ const uploadFromUrl = async (strapi: any, url: string, name: string): Promise<nu
 };
 
 // Runs uploads 4 at a time; a failed image is logged in notes and skipped (MEDIA_FAIL).
-const uploadMany = async (strapi: any, jobs: { url: string; name: string }[], notes: string[]) => {
+const uploadMany = async (strapi: any, jobs: { url: string; name: string; aspect?: number; field?: string }[], notes: string[]) => {
   const out: (number | null)[] = new Array(jobs.length).fill(null);
   let next = 0;
   const worker = async () => {
     while (next < jobs.length) {
       const i = next++;
       try {
-        out[i] = await uploadFromUrl(strapi, jobs[i].url, jobs[i].name);
+        out[i] = await uploadFromUrl(strapi, jobs[i].url, jobs[i].name, jobs[i].aspect);
       } catch (e: any) {
-        notes.push(`MEDIA_FAIL ${jobs[i].name}: ${e?.message || e}`);
+        notes.push(e instanceof ShapeError
+          ? `SKIPPED ${jobs[i].field || jobs[i].name}: ${e.message}; left empty (only 16:9 images are used).`
+          : `MEDIA_FAIL ${jobs[i].name}: ${e?.message || e}`);
       }
     }
   };
@@ -183,10 +187,17 @@ const uploadMany = async (strapi: any, jobs: { url: string; name: string }[], no
 // ---- relations -------------------------------------------------------------
 
 // One tag per celebrity: reuse the existing tag (case-insensitive), create it only if missing.
-const findOrCreateTag = async (strapi: any, name: string): Promise<string> => {
+// Tag = the English name; a Hindi profile also fills the tag's empty hindi_name.
+const findOrCreateTag = async (strapi: any, name: string, hindi?: string | null): Promise<string> => {
+  const hi = hindi && /[\u0900-\u097F]/.test(hindi) ? hindi : null;
   const existing = await strapi.documents(TAG).findFirst({ filters: { name: { $eqi: name } } });
-  if (existing) return existing.documentId;
-  const created = await strapi.documents(TAG).create({ data: { name, slug: slugOf(name) } });
+  if (existing) {
+    if (hi && !String(existing.hindi_name || '').trim()) {
+      await strapi.documents(TAG).update({ documentId: existing.documentId, data: { hindi_name: hi } }).catch(() => {});
+    }
+    return existing.documentId;
+  }
+  const created = await strapi.documents(TAG).create({ data: { name, slug: slugOf(name), ...(hi ? { hindi_name: hi } : {}) } });
   return created.documentId;
 };
 
@@ -255,7 +266,7 @@ export const upsertCelebrity = async (strapi: any, result: WriterResult, overwri
   const lang = f.language === 'hi' ? 'hi' : 'en';
   const existing =
     (f.Slug && (await strapi.documents(UID).findFirst({ filters: { Slug: f.Slug }, status: 'draft', populate: POPULATE }))) ||
-    (await findCelebrityProfile(strapi, { tmdb_id: result.tmdb_id, name: f.name }, lang, { status: 'draft', populate: POPULATE }));
+    (await findCelebrityProfile(strapi, { tmdb_id: result.tmdb_id, name: f.name, name_en: f.name_en }, lang, { status: 'draft', populate: POPULATE }));
   const isNew = !existing;
   const slug = existing?.Slug || f.Slug || slugOf(f.name);
   const want = (field: string) => isNew || overwrite || isEmpty(existing?.[field]);
@@ -301,13 +312,13 @@ export const upsertCelebrity = async (strapi: any, result: WriterResult, overwri
 
   // Avatar and background poster.
   const media = result.media || {};
-  const mediaJobs: { field: string; url: string; name: string }[] = [];
+  const mediaJobs: { field: string; url: string; name: string; aspect?: number }[] = [];
   if (media.avatar_url && want('Avatar')) mediaJobs.push({ field: 'Avatar', url: media.avatar_url, name: `${slug}-avatar` });
-  if (media.bg_url && want('profile_bg_poster')) mediaJobs.push({ field: 'profile_bg_poster', url: media.bg_url, name: `${slug}-bg` });
+  if (media.bg_url && want('profile_bg_poster')) mediaJobs.push({ field: 'profile_bg_poster', url: media.bg_url, name: `${slug}-bg`, aspect: SIXTEEN_NINE });
   const mediaIds = await uploadMany(strapi, mediaJobs, notes);
   mediaJobs.forEach((j, k) => { if (mediaIds[k]) { data[j.field] = mediaIds[k]; filled.push(j.field); } });
   if (!media.avatar_url && isEmpty(existing?.Avatar)) notes.push('MISSING Avatar: no TMDB photo; upload it manually.');
-  if (!media.bg_url && isEmpty(existing?.profile_bg_poster)) notes.push('MISSING profile_bg_poster: no second TMDB photo; upload it manually.');
+  if (!media.bg_url && isEmpty(existing?.profile_bg_poster)) notes.push('MISSING profile_bg_poster: no 16:9 image found; left empty (upload one manually).');
 
   // Professions (find or create by name).
   if ((result.professions || []).length && want('professions')) {
@@ -320,7 +331,7 @@ export const upsertCelebrity = async (strapi: any, result: WriterResult, overwri
 
   // Tag (find or create) only when the profile has none.
   if (isNew || isEmpty(existing?.tag)) {
-    data.tag = await findOrCreateTag(strapi, f.name);
+    data.tag = await findOrCreateTag(strapi, f.name_en || f.name, lang === 'hi' ? f.name : null);
     filled.push('tag');
   }
 

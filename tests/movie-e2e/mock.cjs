@@ -1,7 +1,9 @@
 const sharp = require(process.cwd() + '/node_modules/sharp');
 const real = global.fetch;
 let JPG = null;
+let WIDE = null;
 sharp({ create: { width: 40, height: 60, channels: 3, background: '#c33' } }).jpeg().toBuffer().then((b) => (JPG = b));
+sharp({ create: { width: 160, height: 90, channels: 3, background: '#33c' } }).jpeg().toBuffer().then((b) => (WIDE = b));  // 16:9
 global.__writerCalls = [];
 const result = (name) => ({
   ok: true, tmdb_id: '555', imdb_id: 'tt7654321',
@@ -14,7 +16,7 @@ const result = (name) => ({
     award: [{ title: 'Filmfare Awards', category: 'Best Film', name: 'Test Film', year: 2025, awardStatus: 'Won', iconType: 'gold' }],
     language: 'en',
   },
-  media: { poster_url: 'https://img.test/p.jpg', backdrop_url: 'https://img.test/broken.jpg' },
+  media: { poster_url: 'https://img.test/p.jpg', backdrop_url: 'https://img.test/tall.jpg' },   // portrait: must be skipped
   genres: ['Action', 'Thriller'], languages: ['Hindi'], release_year: '2024', age_rating: 'UA',
   cast: [{ actor_name: 'Lead Star', characterName: 'Inspector Rao', tmdb_id: '9', photo_url: 'https://img.test/l.jpg' },
          { actor_name: 'Side Star', characterName: 'Smuggler', tmdb_id: '10', photo_url: null }],
@@ -25,6 +27,7 @@ const result = (name) => ({
 // Hindi run: what movie.py returns for a Hindi movie (names in Hindi, English kept for the profile lookup)
 const hindi = (r) => {
   r.fields.language = 'hi';
+  r.media.backdrop_url = 'https://img.test/wide.jpg';                                            // 16:9: saved
   r.fields.title_en = r.fields.title; r.fields.title = 'टेस्ट फ़िल्म';
   r.fields.award = [{ ...r.fields.award[0], title: 'फिल्मफेयर अवॉर्ड्स', category: 'सर्वश्रेष्ठ फिल्म', name: 'टेस्ट फिल्म' }];
   r.cast = r.cast.map((c) => ({ ...c, actor_name_en: c.actor_name, actor_name: c.actor_name === 'Lead Star' ? 'लीड स्टार' : 'साइड स्टार' }));
@@ -36,8 +39,8 @@ global.fetch = async (input, init) => {
   if (u.includes('/movie-writer')) { const body = JSON.parse(init.body); global.__writerCalls.push(body); return new Response(JSON.stringify(body.language === 'hi' ? hindi(result(body.name)) : result(body.name)), { status: 200, headers: { 'content-type': 'application/json' } }); }
   if (u.startsWith('https://img.test/')) {
     if (u.includes('broken')) return new Response('no', { status: 404 });
-    while (!JPG) await new Promise((r) => setTimeout(r, 20));
-    return new Response(JPG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+    while (!JPG || !WIDE) await new Promise((r) => setTimeout(r, 20));
+    return new Response(u.includes('wide') ? WIDE : JPG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
   }
   return new Response('{}', { status: 404 });
 };
