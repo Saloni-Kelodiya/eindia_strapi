@@ -332,30 +332,8 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
       const heading = doc.language === 'hi' ? 'अक्सर पूछे जाने वाले सवाल' : 'Frequently Asked Questions';
       body += `\n\n## ${heading}\n\n` + faqs.map((faq: any) => `### ${faq.question.trim()}\n\n${faq.answer.trim()}`).join('\n\n');
     }
-    // Top 5 sources the facts came from (strongest first, as saved by the AI writer)
-    const seen = new Set<string>();
-    const sources = (doc.sources || [])
-      .map((src: any) => ({ url: String(src?.url || '').split('#')[0].trim(), title: String(src?.title || '').trim() }))
-      .filter((src: any) => /^https?:\/\//.test(src.url) && !seen.has(src.url) && seen.add(src.url))
-      .slice(0, 5);
-    if (sources.length) {
-      const heading = doc.language === 'hi' ? 'स्रोत' : 'Sources';
-      body +=
-        `\n\n## ${heading}\n\n` +
-        sources
-          .map((src: any, i: number) => {
-            const outlet = (() => {
-              try {
-                return new URL(src.url).hostname.replace(/^www\./, '');
-              } catch {
-                return '';
-              }
-            })();
-            const title = (src.title && src.title !== src.url ? src.title : outlet).replace(/[\[\]]/g, '').slice(0, 110);
-            return `${i + 1}. [${title}](${src.url})${outlet && title !== outlet ? ` – ${outlet}` : ''}`;
-          })
-          .join('\n');
-    }
+    // No "Sources" section in the Article body (Dec 2026, editors' decision): no links to other websites.
+    // The sources stay on the AI Article (sources component) for editors to check.
     return body.trim();
   },
 
