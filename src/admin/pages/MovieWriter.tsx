@@ -70,8 +70,15 @@ const MovieWriter = () => {
       const { data } = await get<{ items: Draft[] }>('/movie-writer/drafts');
       setDrafts(data.items || []);
       setLoadError('');
-    } catch {
-      setLoadError('Could not load the draft list.');
+    } catch (e: any) {
+      // Show the real reason (status + server message), so a live-server problem can be identified.
+      const status = e?.response?.status;
+      const hint =
+        status === 401 ? ' Your admin login expired: log out and log in again.'
+        : status === 404 || status === 405 ? ' This route is missing on the server: rebuild (delete dist, npm run build) and restart Strapi.'
+        : status === 403 ? ' The server refused the request (policy or proxy).'
+        : '';
+      setLoadError(`Could not load the draft list${status ? ` (HTTP ${status})` : ''}: ${errorText(e, 'no response')}.${hint}`);
     } finally {
       setLoading(false);
     }
