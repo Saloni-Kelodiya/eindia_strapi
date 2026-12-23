@@ -35,6 +35,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from string import Template
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -1022,6 +1023,59 @@ async def read_pages(client: httpx.AsyncClient, candidates: list[dict], want: in
         if len(item["text"]) <= 800:
             item["text"] = "(page could not be read - snippet only)"
     return chosen
+
+
+def snippet_source(responses: list[dict], keyword: str) -> dict | None:
+    """Google's own result titles + snippets as one extra source (used only when too few pages can be read)."""
+    lines, seen = [], set()
+    for res in responses or []:
+        for r in serp_items(res if isinstance(res, dict) else {}):
+            snip = re.sub(r"\s+", " ", str(r.get("snippet") or "")).strip()
+            title = re.sub(r"\s+", " ", str(r.get("title") or "")).strip()
+            if not snip or snip in seen:
+                continue
+            seen.add(snip)
+            host = urlparse(str(r.get("link") or "")).netloc.replace("www.", "")
+            date = f" ({r['date']})" if r.get("date") else ""
+            lines.append(f"- {title} [{host}]{date}: {snip}")
+    if len(lines) < 4:
+        return None
+    return {"title": f"Google search results for \"{keyword}\" (titles and snippets)", "host": "google.com",
+            "url": "https://www.google.com/search?q=" + re.sub(r"\s+", "+", keyword.strip()),
+            "text": "Search result snippets (short extracts shown by Google; each line names its site):\n"
+                    + "\n".join(lines[:25]), "published": None, "updated": None, "snippets": True}
+
+
+async def too_few_pages_rescue(client: httpx.AsyncClient, inp: dict, searches: list[dict], sources: list[dict],
+                          max_chars: int) -> tuple[list[dict], int, list[dict]]:
+    """Fewer than 3 readable pages (often a bare name like "Yung DSA": results are YouTube / Instagram / X, or news
+    sites block reading). Search again with context - Google's related searches first ("yung dsa bigg boss 20"),
+    then "<keyword> news" / "who is <keyword>" - and read the new pages. If still short, Google's snippets become one
+    extra source. Returns (sources, readable pages, new search responses)."""
+    kw = inp["topic"]
+    words = set(re.findall(r"[a-z0-9\u0900-\u097f]+", kw.lower()))
+    related = [t for t in inp.get("related_searches") or []
+               if words & set(re.findall(r"[a-z0-9\u0900-\u097f]+", t.lower())) and t.lower() != kw.lower()]
+    queries = [{"q": related[0], "tbs": "", "news": False}] if related else []
+    queries += [{"q": f"{kw} news", "tbs": "qdr:y", "news": True}, {"q": f"who is {kw}", "tbs": "", "news": False}]
+    SEARCH_STATE["bonus"] = SEARCH_STATE.get("bonus", 0) + 2          # this rescue may go 2 over the normal limit
+    new = list(await asyncio.gather(*(serp_search(client, q, inp) for q in queries[:3])))
+    have = {s.get("url") for s in sources}
+    cands = [c for c in rank_candidates(new, kw, limit=PAGES_TO_READ + 10) if c.get("url") not in have]
+    more = await read_pages(client, cands, want=PAGES_TO_READ, prefix="R", max_chars=max_chars) if cands else []
+    good = [x for x in sources + more if not x["text"].startswith("(page")]
+    bad = [x for x in sources if x["text"].startswith("(page")]
+    readable = len(good)
+    if 1 <= readable < 3:
+        snip = snippet_source(searches + new, kw)
+        if snip:
+            good.append(snip)
+    merged = (good + bad)[:max(PAGES_TO_READ, len(good))]
+    for i, item in enumerate(merged):
+        item["id"] = f"S{i + 1}"
+    log.info("[ai-writer] rescue research: %d searches, %d readable pages now (+%s snippets source)",
+             len(queries[:3]), readable, "a" if any(x.get("snippets") for x in merged) else "no")
+    return merged, readable, new
 
 
 def source_block(s: dict) -> str:
@@ -2702,6 +2756,14 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
             log.info("[ai-writer] read %d pages (%d fully readable) out of %d candidates",
                      len(sources), readable, len(candidates))
             if readable < 3:
+                # rescue round: search with context (related searches, news, "who is") and read the new pages
+                sources, readable, extra = await too_few_pages_rescue(client, inp, list(searches), sources,
+                                                                 4500 if fast_mode else 7000)
+                searches = list(searches) + extra
+                report["rescue_search"] = {"readable_pages": readable, "snippets_source": any(s.get("snippets") for s in sources)}
+                if 1 <= readable < 3:
+                    inp["_thin_sources"] = readable
+            if readable < 1:
                 failed = [x for x in SERP_LOG if x["error"]]
                 if failed and len(failed) == len(SERP_LOG):
                     raise WriterError("SerpAPI search failed: " + failed[0]["error"])
@@ -2990,6 +3052,9 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
                 f"{x.get('name')} ({x.get('reason')})" for x in sheet["excluded"][:8]))
         if sheet["editor_warnings"]:
             lines.append("Editor warnings: " + " | ".join(str(w) for w in sheet["editor_warnings"][:5]))
+        if inp.get("_thin_sources"):
+            lines.append(f"CHECK: only {inp['_thin_sources']} web page(s) could be read for this keyword (plus Google's "
+                         "result snippets) - check every fact before publishing.")
         if article.get("editor_notes"):
             lines.append("Writer notes: " + str(article["editor_notes"]).strip())
         if rewrites:
