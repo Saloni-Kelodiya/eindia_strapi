@@ -100,6 +100,8 @@ export const markdownToBlocks = (markdown: string): Block[] => {
     }
 
     if (FENCE.test(line)) {
+      // ```embed = official Instagram / X embed HTML from the AI writer: kept as a code block (language 'embed')
+      const isEmbed = line.trim().slice(3).trim().toLowerCase() === 'embed';
       const code: string[] = [];
       i += 1;
       while (i < lines.length && !FENCE.test(lines[i])) {
@@ -107,7 +109,7 @@ export const markdownToBlocks = (markdown: string): Block[] => {
         i += 1;
       }
       i += 1; // closing fence
-      blocks.push({ type: 'code', children: [{ type: 'text', text: code.join('\n') }] });
+      blocks.push({ type: 'code', ...(isEmbed ? { language: 'embed' } : {}), children: [{ type: 'text', text: code.join('\n') }] });
       continue;
     }
 

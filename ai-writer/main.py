@@ -125,6 +125,7 @@ from movie_awards import router as movie_awards_router  # noqa: E402
 app.include_router(movie_awards_router)
 # Movie automation (movie.py): POST /movie-writer
 from movie import router as movie_router  # noqa: E402
+import social_embed  # noqa: E402
 app.include_router(movie_router)
 
 class WriterError(Exception):
@@ -3041,6 +3042,13 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         cms = await build_cms_fields(inp, article, analysis, sheet, lookup)
         report["cms"] = cms
 
+        # ONE Instagram / X embed from an OFFICIAL account (Google knowledge panel / TMDB handle), HTML block in the body
+        embed = await official_embed(inp, article, list(searches), cms.get("tags") or [])
+        report["social_embed"] = embed
+        if embed:
+            notes.append(f"EMBED: {embed['platform']} post by @{embed['handle']} (official, per {embed['why']}): "
+                         f"{embed['url']} - check that it fits before publishing.")
+
         elapsed = time.monotonic() - started
         log.info("[ai-writer] done in %.0fs: %s", elapsed, article.get("h1"))
         response = {
@@ -3064,6 +3072,21 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         report["error"] = str(e)[:1000]
         save_report(report)
         return JSONResponse(explain_error(e), status_code=502)
+
+
+async def official_embed(inp: dict, article: dict, searches: list[dict], tags: list[str]) -> dict | None:
+    """Never fails the article: any problem just means no embed."""
+    try:
+        async with httpx.AsyncClient(follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
+            async def search(query: dict) -> dict:
+                SEARCH_STATE["bonus"] = SEARCH_STATE.get("bonus", 0) + 1   # one extra search, only for the embed
+                return await serp_search(client, query, inp)
+
+            return await social_embed.add_official_embed(
+                client, article, searches, inp["keyword"], tags, search, os.getenv("TMDB_API_KEY", "").strip())
+    except Exception as e:  # noqa: BLE001
+        log.warning("[ai-writer] social embed skipped: %s", str(e)[:200])
+        return None
 
 
 # --------------------------------------------------------------------------
