@@ -678,11 +678,13 @@ async def _serp_search(client: httpx.AsyncClient, query: dict, inp: dict) -> dic
 
     if not SERPAPI_KEYS:
         if SERPER_API_KEY:
-            return await _serper_search(client, query, inp)
+            return await _serper_backup(client, query, inp, "no SerpAPI key set")
         return {"error": "No SerpAPI key set (SERPAPI_KEYS in ai-writer/.env (or my-strapi/.env))"}
     now = time.monotonic()
     if SERPER_API_KEY and all(KEY_BLOCKED_UNTIL.get(k, 0) > now for k in SERPAPI_KEYS):
-        return await _serper_search(client, query, inp)  # every SerpAPI key is out of searches: go straight to Serper
+        # every SerpAPI key failed in the last 30 minutes: go straight to Serper
+        return await _serper_backup(client, query, inp, "every SerpAPI key failed in the last 30 minutes ("
+                                    + (LAST_SERPAPI_ERROR["error"] or "see the earlier log") + ")")
     # take turns between the keys; on a key problem try the next key for the same query
     start = _key_turn["i"]
     _key_turn["i"] += 1
@@ -704,11 +706,28 @@ async def _serp_search(client: httpx.AsyncClient, query: dict, inp: dict) -> dic
         if not _key_failed(data):
             return data
         KEY_BLOCKED_UNTIL[key] = time.monotonic() + 1800  # skip this key for 30 minutes
+        LAST_SERPAPI_ERROR["error"] = str(data.get("error"))[:200]
         log.warning("[ai-writer] SerpAPI key %d/%d failed (%s)%s", SERPAPI_KEYS.index(key) + 1, len(SERPAPI_KEYS),
                     str(data.get("error"))[:120], " - trying the other key" if n < len(order) else "")
     if SERPER_API_KEY and data.get("error"):
         log.warning("[ai-writer] SerpAPI could not search (%s) - using Serper instead", str(data.get("error"))[:120])
-        return await _serper_search(client, query, inp)
+        return await _serper_backup(client, query, inp, "SerpAPI: " + str(data.get("error"))[:200])
+    return data
+
+
+LAST_SERPAPI_ERROR = {"error": ""}
+
+
+async def _serper_backup(client: httpx.AsyncClient, query: dict, inp: dict, why: str) -> dict:
+    """Serper after SerpAPI failed. If Serper fails too, the error shows BOTH reasons (not only Serper's)."""
+    data = await _serper_search(client, query, inp)
+    if data.get("error"):
+        err = str(data["error"])
+        if re.search(r"HTTP 40[13]|unauthori[sz]ed|invalid api key", err, re.I):
+            err += " - SERPER_API_KEY is wrong or not active (check the key on serper.dev)"
+        elif re.search(r"credit", err, re.I):
+            err += " - the Serper account is out of credits"
+        data["error"] = f"{why} · backup {err}"
     return data
 
 
