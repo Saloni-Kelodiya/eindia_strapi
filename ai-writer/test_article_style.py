@@ -54,4 +54,19 @@ if hasattr(main, "_serper_search"):
     main.SERPER_API_KEY = main.SERPER_API_KEY or "k"
     res = asyncio.run(main._serper_search(_C(), {"q": "Road House 2"}, {"location": "India", "hl": "en", "gl": "in", "device": "desktop"}))
     assert main.related_terms([res], "Road House 2") == ["road house 2 cast", "Is Road House 2 on Prime?"], res
+# rescue research: too few readable pages -> search with context, then Google snippets as an extra source
+import asyncio as _aio
+calls = []
+async def fake_search(client, q, inp):
+    calls.append(q["q"])
+    return {"organic_results": [{"title": f"Yung DSA result {i}", "link": f"https://news{i}.example.com/a", "snippet": f"Yung DSA won Bigg Boss 20 detail {i} and more words here"} for i in range(5)]}
+async def fake_read(client, cands, want, prefix, max_chars):
+    return [{**cands[0], "id": "R1", "text": "Yung DSA, the rapper, won Bigg Boss 20 on 21 December. " * 30}]
+main.serp_search, main.read_pages = fake_search, fake_read
+inp = {"topic": "Yung DSA", "related_searches": ["yung dsa bigg boss 20", "bigg boss winners list"]}
+srcs = [{"id": "S1", "url": "https://instagram.com/x", "title": "x", "text": "(page could not be read - snippet only)"}]
+merged, readable, extra = _aio.run(main.too_few_pages_rescue(None, inp, [], srcs, 7000))
+assert calls[0] == "yung dsa bigg boss 20" and "who is Yung DSA" in calls, calls      # related search with context first
+assert readable == 1 and any(x.get("snippets") for x in merged) and merged[0]["id"] == "S1", merged
+assert "Bigg Boss 20" in next(x for x in merged if x.get("snippets"))["text"]
 print("ALL ARTICLE STYLE TESTS OK")

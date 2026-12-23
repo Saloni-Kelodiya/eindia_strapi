@@ -326,9 +326,21 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
     return row as { documentId: string; name: string } | null;
   },
 
+  /** The Article type has its own FAQ field (web-series.faqs): FAQs go there, not into the body. */
+  articleHasFaqs() {
+    return Boolean((strapi as any).contentTypes?.['api::article.article']?.attributes?.faqs);
+  },
+
+  articleFaqs(doc: any) {
+    return (doc.faqs || [])
+      .filter((faq: any) => faq?.question && faq?.answer)
+      .map((faq: any) => ({ question: String(faq.question).trim().slice(0, 255), answer: String(faq.answer).trim() }));
+  },
+
   articleBody(doc: any) {
     let body = blocksToMarkdown(doc.content || []);
-    const faqs = (doc.faqs || []).filter((faq: any) => faq?.question && faq?.answer);
+    // Only for an Article schema without the faqs field: then the FAQs are kept at the end of the body.
+    const faqs = this.articleHasFaqs() ? [] : (doc.faqs || []).filter((faq: any) => faq?.question && faq?.answer);
     if (faqs.length) {
       const heading = doc.language === 'hi' ? 'अक्सर पूछे जाने वाले सवाल' : 'Frequently Asked Questions';
       body += `\n\n## ${heading}\n\n` + faqs.map((faq: any) => `### ${faq.question.trim()}\n\n${faq.answer.trim()}`).join('\n\n');
@@ -425,6 +437,7 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
         .map((platform: string) => ({ platform })),
       trending: Boolean(doc.trending),
     };
+    if (this.articleHasFaqs()) data.faqs = this.articleFaqs(doc);   // FAQ component field, not the body
     if (authorId) data.Authors = authorId;
     return { data, warnings };
   },
