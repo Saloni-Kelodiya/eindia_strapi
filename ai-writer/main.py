@@ -127,6 +127,7 @@ app.include_router(movie_awards_router)
 # Movie automation (movie.py): POST /movie-writer
 from movie import router as movie_router  # noqa: E402
 import social_embed  # noqa: E402
+import free_photos  # noqa: E402
 app.include_router(movie_router)
 
 class WriterError(Exception):
@@ -257,6 +258,8 @@ def normalize_input(body: dict) -> dict:
         "instructions": str(body.get("instructions") or "").strip(),
         "lessons": [str(x) for x in (body.get("lessons") or []) if str(x).strip()][:40],
         "style_samples": [x for x in (body.get("style_samples") or []) if isinstance(x, dict)][:3],
+        # verified social accounts of EntertainIndia celebrity profiles named in the keyword (sent by Strapi)
+        "official_handles": [x for x in (body.get("official_handles") or []) if isinstance(x, dict)][:12],
     }
 
 
@@ -1046,7 +1049,7 @@ async def read_pages(client: httpx.AsyncClient, candidates: list[dict], want: in
 
 
 def snippet_source(responses: list[dict], keyword: str) -> dict | None:
-    """Google's own result titles + snippets as one extra source (used only when too few pages can be read)."""
+    """Google's own result titles + snippets as one extra source (social / video results included)."""
     lines, seen = [], set()
     for res in responses or []:
         for r in serp_items(res if isinstance(res, dict) else {}):
@@ -2328,10 +2331,24 @@ def rule_audit(inp: dict, article: dict) -> dict:
             "passed": passed, "total": total}
 
 
+def fit_length_to_facts(inp: dict, sheet: dict) -> None:
+    """Few verified facts -> a shorter article (about 60-90 words per fact), never filler sections to reach the
+    form's length. The editor notes say so."""
+    n = len(sheet.get("facts") or [])
+    if not n or n >= 16:
+        return
+    lo, hi = max(350, n * 60), max(500, n * 90)
+    if lo < inp["word_min"]:
+        inp["_short_note"] = (f"LENGTH: only {n} verified facts were found, so the article is {lo}-{min(hi, inp['word_max'])} "
+                              f"words instead of {inp['word_min']}-{inp['word_max']} (no filler sections).")
+        inp["word_min"], inp["word_max"] = lo, max(lo + 150, min(hi, inp["word_max"]))
+        inp["word_count"] = (inp["word_min"] + inp["word_max"]) // 2
+
+
 STYLE_RULES = """MANDATORY ARTICLE STRUCTURE - rules.md sections 21-23 and C7 (checked in code; an article that breaks them is rewritten):
 1. INTRODUCTION: 2-3 short paragraphs BEFORE any heading. The first sentence gives the news / main answer with the key fact in **bold** (e.g. "Bollywood actress **Janhvi Kapoor's Mumbai residence has reportedly been targeted in a theft incident.**"). Use the primary keyword once naturally. Close the introduction with one line that leads into the article, in varied words, e.g. "Here's everything you need to know about the film's story, cast, director and release date." Never start with a heading or a table.
 2. KEY DETAILS TABLE (when it helps - films, shows, releases, lists): introduce it with one sentence ("Here are the key details about the upcoming film:") and put it INSIDE the section where it fits best (e.g. the release / where-to-watch section), not under a heading called "Quick Overview". Columns that fit the topic - for one film/show "| Category | Details |"; for a ranked list "| Rank | Title | Artist/Cast | Film/Album |". Only verified cells; unknown = "Not officially confirmed".
-3. MAIN SECTIONS: H2 for major topics, H3 for subtopics, H4 only under an H3. Every H2 starts with a paragraph BEFORE any H3, table or list. Every H3 has at least one meaningful paragraph. No empty headings, no headings just to insert a keyword.
+3. MAIN SECTIONS: H2 for major topics, H3 for subtopics, H4 only under an H3. COVER EVERY KEY FACT in the fact sheet (who, what, when, where, numbers, quotes, reactions, what comes next) and give each H2 its own facts. NEVER add sections or paragraphs about how to read the numbers, what the evidence / coverage does or does not show, what is "not spelled out", or the "most reliable takeaway" - with few facts, write fewer sections. Every H2 starts with a paragraph BEFORE any H3, table or list. Every H3 has at least one meaningful paragraph. No empty headings, no headings just to insert a keyword.
 4. PARAGRAPHS: one main idea each, 25-45 words (never more than 4 rendered lines), complete thoughts, no one-line fragments like "X is credited as Y." Split long explanations into several short paragraphs.
 5. TABLES AND LISTS: introduce every table/list with a sentence. Group small items (cast, credits, dates, specs) in ONE table or list instead of one heading per item. Do not replace explanations with bullets.
 6. NO status tags such as "(confirmed)", "(reported)", "(as reported)". Show certainty with natural language: "the makers have announced", "according to <outlet>", "has not been officially confirmed". Small differences between outlets: one sentence inside the relevant section, never a heading.
@@ -2533,11 +2550,29 @@ def is_instruction(fix: str) -> bool:
 PROCESS_LANGUAGE = re.compile(r"one sentence introducing|this section explains|the (method|methodology) and limits|why it ranks here:|what readers should know:|the verified (reported )?(facts?|net|figures?)|trade (listings|trackers) (mark|classify|list)|the provided (net|figures?|data)|(?<!\w)verdict used for ranking|the excerpt|excerpt available|can be ranked without guessing|"
                               r"can(?:'|no)t be filled|remaining slots|ranks? \d\s*[-–]\s*\d|"
                               r"(?:only|just) (?:two|three|four|\d) (?:films?|movies?|songs?|titles?|items?) (?:can|could|have|meet)|"
-    r"supplied (evidence|material|sources?)|fact[- ]sheet|the (available |current )?evidence (does|do) not|"
+    r"supplied (evidence|material|sources?|information|data|facts?)|(?:information|material|evidence|data) (?:provided|supplied)|"
+    r"current (?:supplied )?(?:material|evidence)|in the (?:provided |supplied )?(?:material|coverage provided)|fact[- ]sheet|the (available |current )?evidence (does|do) not|"
     r"verified fact|the research (confirms|shows)|eligibility (rule|criteria)|sources? provided|"
     r"provided (sources|material|evidence)|(cannot|can't) be (safely )?(verified|built|published) (yet|from)|"
     r"available evidence|evidence[- ]set|evidence[- ]based|in the evidence|(not )?(provided|present|found) in the (available )?"
     r"(evidence|research|sources)|topic phrase|the way it'?s framed|why the (ranking|list) is limited|ranking is limited to", re.I)
+
+
+def strip_process_sentences(markdown: str) -> tuple[str, int]:
+    """Last safety net: sentences that still talk about the research ("in the supplied evidence", "fact sheet")
+    are removed from the body; an emptied paragraph goes too. Headings and tables are left alone."""
+    removed = 0
+    out = []
+    for block in re.split(r"\n\s*\n", markdown or ""):
+        if block.lstrip().startswith(("#", "|", "```")):
+            out.append(block)
+            continue
+        parts = re.split(r"(?<=[.!?])\s+", block)
+        keep = [x for x in parts if not PROCESS_LANGUAGE.search(x)]
+        removed += len(parts) - len(keep)
+        if keep:
+            out.append(" ".join(keep))
+    return "\n\n".join(out), removed
 
 
 def process_sentences(markdown: str) -> list[str]:
@@ -2783,6 +2818,15 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
                 report["rescue_search"] = {"readable_pages": readable, "snippets_source": any(s.get("snippets") for s in sources)}
                 if 1 <= readable < 3:
                     inp["_thin_sources"] = readable
+            if readable >= 1 and not any(s.get("snippets") for s in sources):
+                # Google's titles + snippets (news, Instagram / X / YouTube results too) as one extra source, so
+                # facts that only appear in results the writer cannot open are not lost
+                snip = snippet_source(list(searches), inp["topic"])
+                if snip:
+                    good = [x for x in sources if not x["text"].startswith("(page")]
+                    sources = good + [snip] + [x for x in sources if x["text"].startswith("(page")]
+                    for i, item in enumerate(sources):
+                        item["id"] = f"S{i + 1}"
             if readable < 1:
                 failed = [x for x in SERP_LOG if x["error"]]
                 if failed and len(failed) == len(SERP_LOG):
@@ -2949,6 +2993,7 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
             log.info("[ai-writer] %d single-source fact(s) downgraded from confirmed to reported",
                      len(independence["downgraded"]))
 
+        fit_length_to_facts(inp, sheet)
         article = await write_article(inp, analysis, sheet, sources, write_by, lookup)
         _, link_urls = allowed_links(sheet, sources, lookup)
         research_text = " ".join(str(x.get("text") or "") for x in lookup.values())
@@ -3034,6 +3079,9 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
             fc_status = "Needs Review"
         seo_status = final_check.get("seo_audit_status") or ("Needs Review" if final_check.get("seo_failed") else "Passed")
         clean_style(article, link_urls, inp.get("_list_count"))
+        article["content_markdown"], dropped = strip_process_sentences(article.get("content_markdown", ""))
+        if dropped:
+            report["process_sentences_removed"] = dropped
         final_audit = rule_audit(inp, article)
         style_left = style_problems(inp, article, style_ctx)
         if style_left:
@@ -3127,11 +3175,17 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         report["cms"] = cms
 
         # ONE Instagram / X embed from an OFFICIAL account (Google knowledge panel / TMDB handle), HTML block in the body
-        embed = await official_embed(inp, article, list(searches), cms.get("tags") or [])
-        report["social_embed"] = embed
+        embed, why_embed = await official_embed(inp, article, list(searches), cms.get("tags") or [])
+        report["social_embed"] = {"embed": embed, "why": why_embed}
         if embed:
-            notes.append(f"EMBED: {embed['platform']} post by @{embed['handle']} (official, per {embed['why']}): "
-                         f"{embed['url']} - check that it fits before publishing.")
+            notes.append(f"EMBED: {embed['platform']} post by {embed['handle'] if embed['handle'].startswith('@') else '@' + embed['handle']} "
+                         f"(official, per {embed['why']}): {embed['url']} - check that it fits before publishing.")
+        else:
+            notes.append(f"EMBED: none - {why_embed}.")
+        if inp.get("_short_note"):
+            notes.append(inp["_short_note"])
+        photos = await commons_photos(cms.get("tags") or [])
+        report["free_photos"] = photos
 
         elapsed = time.monotonic() - started
         log.info("[ai-writer] done in %.0fs: %s", elapsed, article.get("h1"))
@@ -3147,6 +3201,8 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
             "editor_notes": "\n".join(notes)[:8000],
             "image_alt": cms["primary_image_alt"],
             "cms": cms,
+            # free-licence photos Strapi may put in the body (16:9 crop) when its own media has none
+            "photos": photos,
         }
         report.update(result=response, seconds=round(elapsed))
         save_report(report)
@@ -3158,8 +3214,17 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         return JSONResponse(explain_error(e), status_code=502)
 
 
-async def official_embed(inp: dict, article: dict, searches: list[dict], tags: list[str]) -> dict | None:
-    """Never fails the article: any problem just means no embed."""
+async def commons_photos(tags: list[str]) -> list[dict]:
+    try:
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            return await free_photos.free_photos(client, tags)
+    except Exception as e:  # noqa: BLE001
+        log.warning("[ai-writer] free photos skipped: %s", str(e)[:200])
+        return []
+
+
+async def official_embed(inp: dict, article: dict, searches: list[dict], tags: list[str]) -> tuple:
+    """Never fails the article: any problem just means no embed. Returns (embed or None, reason)."""
     try:
         async with httpx.AsyncClient(follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
             async def search(query: dict) -> dict:
@@ -3167,10 +3232,11 @@ async def official_embed(inp: dict, article: dict, searches: list[dict], tags: l
                 return await serp_search(client, query, inp)
 
             return await social_embed.add_official_embed(
-                client, article, searches, inp["keyword"], tags, search, os.getenv("TMDB_API_KEY", "").strip())
+                client, article, searches, inp["keyword"], tags, search, os.getenv("TMDB_API_KEY", "").strip(),
+                inp.get("official_handles"))
     except Exception as e:  # noqa: BLE001
         log.warning("[ai-writer] social embed skipped: %s", str(e)[:200])
-        return None
+        return None, f"error: {str(e)[:120]}"
 
 
 # --------------------------------------------------------------------------
