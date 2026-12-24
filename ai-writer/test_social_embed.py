@@ -53,11 +53,11 @@ def transport(oembed_author="https://twitter.com/ReheSamay", tmdb=None):
 LAST = {}
 
 
-async def run(responses, tags=(), search=None, tmdb_key="", known=None, kw="Samay Raina unexpected message", **opts):
+async def run(responses, tags=(), search=None, tmdb_key="", known=None, kw="Samay Raina unexpected message", max_age=None, **opts):
     article = {"content_markdown": BODY}
     async with httpx.AsyncClient(transport=transport(**opts)) as client:
-        got, why = await se.add_official_embed(client, article, responses, kw, list(tags), search, tmdb_key, known)
-    LAST["why"] = why
+        got, why, imgs = await se.add_official_embed(client, article, responses, kw, list(tags), search, tmdb_key, known, max_age)
+    LAST["why"], LAST["imgs"] = why, imgs
     return got, article["content_markdown"]
 
 
@@ -100,7 +100,7 @@ other = {**OFFICIAL, "title": "Samay Raina on Instagram: new tour dates", "snipp
 got, _ = asyncio.run(run([KG, {"organic_results": [other]}]))
 assert got is None
 
-assert "no post about this topic" in LAST["why"], LAST
+assert "no recent post about this news" in LAST["why"], LAST
 
 # 6. handle from the EntertainIndia profile (sent by Strapi), nickname keyword like the ScoutOP case
 SCOUT = {"title": "Tanmay Singh on Instagram: 1.29M on my live! New world record",
@@ -136,16 +136,45 @@ def yt(author):
     return httpx.MockTransport(handler)
 
 
-async def run_yt(author):
+async def run_yt(author, results=None):
     article = {"content_markdown": BODY}
     async with httpx.AsyncClient(transport=yt(author)) as client:
-        got, _ = await se.add_official_embed(client, article, [{"organic_results": [VID]}],
-                                             "Scout OP world record live", [], None, "", known)
+        got, _, imgs = await se.add_official_embed(client, article, results or [{"organic_results": [VID]}],
+                                                   "Scout OP world record live", [], None, "", known)
+    LAST["imgs"] = imgs
     return got, article["content_markdown"]
 
 got, body = asyncio.run(run_yt("https://www.youtube.com/@ScoutOP"))
 assert got and got["platform"] == "YouTube" and 'src="https://www.youtube.com/embed/abcdefghijk"' in body, got
 got, body = asyncio.run(run_yt("https://www.youtube.com/@SomeFanChannel"))
 assert got is None and body == BODY
+
+
+# 9. news: an official post older than 45 days is not used
+old = {**OFFICIAL, "date": "Mar 3, 2025"}
+got, body = asyncio.run(run([KG, {"organic_results": [old]}], max_age=45))
+assert got is None and body == BODY
+recent = {**OFFICIAL, "date": "2 days ago"}
+got, _ = asyncio.run(run([KG, {"organic_results": [recent]}], max_age=45))
+assert got and got["platform"] == "Instagram"
+
+# 10. images = thumbnails of OTHER official videos about this news (never general photos)
+VID2 = {"title": "ScoutOP reacts to world record live", "link": "https://www.youtube.com/watch?v=zyxwvutsrqp",
+        "snippet": "world record live reaction"}
+SCOUT_IG = {**SCOUT}
+got, body = asyncio.run(run_yt("https://www.youtube.com/@ScoutOP", [{"organic_results": [SCOUT_IG, VID, VID2]}]))
+assert got and got["platform"] == "YouTube" and "abcdefghijk" in got["url"], got   # best match is the embed
+imgs = LAST["imgs"]
+assert [i["url"] for i in imgs] == ["https://i.ytimg.com/vi/zyxwvutsrqp/maxresdefault.jpg"], imgs   # the OTHER video
+assert imgs[0]["credit"].startswith("Image: ") and "YouTube" in imgs[0]["credit"]
+got, body = asyncio.run(run_yt("https://www.youtube.com/@ScoutOP", [{"organic_results": [VID]}]))
+assert got["platform"] == "YouTube" and LAST["imgs"] == []   # the embedded video is not repeated as an image
+asyncio.run(run_yt("https://www.youtube.com/@SomeFanChannel", [{"organic_results": [VID, VID2]}]))
+assert LAST["imgs"] == []                                     # fan channel videos never become images
+
+# 11. dates
+from datetime import date
+assert se.age_days("3 days ago") == 3 and se.age_days("Dec 20, 2026", date(2026, 12, 24)) == 4
+assert se.age_days("20 December 2026", date(2026, 12, 24)) == 4 and se.age_days("no date") is None
 
 print("ALL SOCIAL EMBED TESTS OK")

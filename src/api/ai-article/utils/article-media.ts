@@ -1,22 +1,20 @@
 // AI Writer: media for the article body (Dec 2026).
 //  - officialHandles: verified social accounts of EntertainIndia celebrity profiles named in the keyword, sent to the
 //    Python writer so it can find an official Instagram / X / YouTube post to embed.
-//  - addBodyImages: up to 2 images in 16:9, ONLY from safe sources:
-//      1. the tagged celebrity's profile_bg_poster / the tagged movie's backdrop (already in the Media Library),
-//      2. else a free-licence Wikimedia Commons photo from the writer (cropped to 16:9, credit as caption + line).
-//    News-site photos are never used (copyright).
+//  - addBodyImages: up to 2 images in 16:9 that belong to THIS news only: thumbnails of official YouTube videos
+//    about it, found and checked by the Python writer (official channel, topic, date). Never a general photo of the
+//    person / movie (profile background, Commons), never a news-site photo (copyright).
 import fs from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { findCelebrityProfile, inLanguage, slugOf } from '../../../utils/celebrity-lookup';
+import { slugOf } from '../../../utils/celebrity-lookup';
+import { assertAspect } from '../../../utils/image-shape';
 
-const sharp = require('sharp');
 const CELEB = 'api::celebrities-profile.celebrities-profile';
-const MOVIE = 'api::movie.movie';
 const SKIP_HEAD = /faq|frequently|final (word|thought|verdict)|conclusion|what'?s next|sawal/i;
 
 type Block = Record<string, any>;
-export type Photo = { name: string; url: string; credit: string; alt?: string; page?: string };
+export type NewsImage = { name: string; url: string; credit: string; alt?: string; video?: string };
 
 const COMMON = new Set(['news', 'latest', 'today', 'live', 'record', 'world', 'breaks', 'instagram', 'video', 'movie',
   'film', 'release', 'date', 'trailer', 'review', 'box', 'office', 'collection', 'with', 'from', 'about', 'after']);
@@ -60,52 +58,20 @@ export const officialHandles = async (strapi: any, text: string) => {
   return out.slice(0, 12);
 };
 
-const isSixteenNine = (f: any) => {
-  const w = Number(f?.width), h = Number(f?.height);
-  return w > 0 && h > 0 && Math.abs(w / h - 16 / 9) / (16 / 9) <= 0.05;
-};
-
-/** 16:9 images the site already has for the tagged people / movies. */
-const ownImages = async (strapi: any, tags: string[], lang: string) => {
-  const out: { file: any; name: string }[] = [];
-  for (const tag of tags.slice(0, 4)) {
-    try {
-      const prof = await findCelebrityProfile(strapi, { name: tag }, lang, { populate: { profile_bg_poster: true } });
-      if (prof?.profile_bg_poster && isSixteenNine(prof.profile_bg_poster)) {
-        out.push({ file: prof.profile_bg_poster, name: tag });
-        continue;
-      }
-      const movie = await strapi.documents(MOVIE).findFirst({
-        filters: { $and: [{ title: { $eqi: tag } }, inLanguage(lang)] },
-        populate: { backdrop: true },
-      });
-      if (movie?.backdrop && isSixteenNine(movie.backdrop)) out.push({ file: movie.backdrop, name: tag });
-    } catch {
-      /* a lookup problem just means no image from this tag */
-    }
-  }
-  return out;
-};
-
-/** Downloads a Commons photo, crops it to 16:9 (1280x720, keeps the interesting part) and uploads it. */
-const uploadCommons = async (strapi: any, photo: Photo, slug: string) => {
-  if (!/^https:\/\/upload\.wikimedia\.org\//.test(photo.url)) return null;   // free-licence photos only
-  const res = await fetch(photo.url, {
-    signal: AbortSignal.timeout(30000),
-    headers: { 'User-Agent': 'EntertainIndia-AIWriter/1.0 (entertainindia.in@gmail.com)' },
-  });
+/** Downloads the thumbnail of an official YouTube video about THIS news; kept only when it is really 16:9. */
+const uploadNewsImage = async (strapi: any, img: NewsImage, slug: string) => {
+  if (!/^https:\/\/i\.ytimg\.com\/vi\/[A-Za-z0-9_-]{11}\/maxresdefault\.jpg$/.test(img.url)) return null;
+  const res = await fetch(img.url, { signal: AbortSignal.timeout(30000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const buf = await sharp(Buffer.from(await res.arrayBuffer()))
-    .rotate()
-    .resize(1280, 720, { fit: 'cover', position: sharp.strategy.attention })
-    .jpeg({ quality: 85 })
-    .toBuffer();
-  const fileName = `${slugOf(slug).slice(0, 50)}-${slugOf(photo.name).slice(0, 30)}-16x9.jpg`;
+  const buf = Buffer.from(await res.arrayBuffer());
+  await assertAspect(buf);   // never cropped or stretched: a thumbnail that is not 16:9 is skipped
+  const id = img.url.split('/')[4];
+  const fileName = `${slugOf(slug).slice(0, 50)}-youtube-${id}.jpg`;
   const tmp = path.join(os.tmpdir(), `${Date.now()}-${fileName}`);
   await fs.writeFile(tmp, buf);
   try {
     const [file] = await strapi.plugin('upload').service('upload').upload({
-      data: { fileInfo: { name: fileName, alternativeText: photo.alt || photo.name, caption: photo.credit } },
+      data: { fileInfo: { name: fileName, alternativeText: img.alt || img.name, caption: img.credit } },
       files: { filepath: tmp, originalFilename: fileName, mimetype: 'image/jpeg', size: buf.length },
     });
     return file || null;
@@ -134,30 +100,20 @@ const slots = (blocks: Block[]) => {
   return [heads[0], ...(second && second !== heads[0] ? [second] : [])];
 };
 
-export const addBodyImages = async (
-  strapi: any,
-  blocks: Block[],
-  opts: { tags: string[]; lang: string; photos?: Photo[]; slug: string }
-) => {
+export const addBodyImages = async (strapi: any, blocks: Block[], opts: { images?: NewsImage[]; slug: string }) => {
   const notes: string[] = [];
   const picked: { block: Block[]; why: string }[] = [];
-  const used = new Set<number>();
-  for (const own of await ownImages(strapi, opts.tags || [], opts.lang)) {
-    if (picked.length >= 2 || used.has(own.file.id)) continue;
-    used.add(own.file.id);
-    picked.push({ block: [imageBlock(own.file, own.name)], why: `${own.name} (EntertainIndia media)` });
-  }
-  for (const photo of opts.photos || []) {
+  for (const img of opts.images || []) {
     if (picked.length >= 2) break;
     try {
-      const file = await uploadCommons(strapi, photo, opts.slug);
-      if (file) picked.push({ block: [imageBlock(file, photo.alt || photo.name), creditBlock(photo.credit)], why: `${photo.name} (Wikimedia Commons, ${photo.page || photo.url})` });
+      const file = await uploadNewsImage(strapi, img, opts.slug);
+      if (file) picked.push({ block: [imageBlock(file, img.alt || img.name), creditBlock(img.credit)], why: img.video || img.url });
     } catch (e: any) {
-      notes.push(`IMAGE skipped: Commons photo of ${photo.name} could not be added (${e?.message || e})`);
+      notes.push(`IMAGE skipped: ${img.video || img.url} (${e?.message || e})`);
     }
   }
   if (!picked.length) {
-    notes.push('IMAGES: none added - no 16:9 image in the tagged profiles / movies and no free-licence photo found.');
+    notes.push('IMAGES: none - no official video / post image about this news was found (general photos are not used).');
     return { blocks, notes };
   }
   const where = slots(blocks);
@@ -165,6 +121,6 @@ export const addBodyImages = async (
   // insert from the back so earlier positions stay right
   const plan = picked.slice(0, where.length).map((p, k) => ({ ...p, at: where[k] })).sort((a, b) => b.at - a.at);
   for (const p of plan) out.splice(p.at, 0, ...p.block);
-  notes.push(`IMAGES: ${plan.length} added in 16:9 - ${picked.slice(0, where.length).map((p) => p.why).join('; ')}.`);
+  notes.push(`IMAGES: ${plan.length} added in 16:9 from official videos about this news - ${picked.slice(0, where.length).map((p) => p.why).join('; ')}.`);
   return { blocks: out, notes };
 };

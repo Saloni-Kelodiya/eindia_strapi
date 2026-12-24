@@ -8,7 +8,9 @@ Rules (Dec 2026, editor's choice):
     3. TMDB external_ids (instagram_id / twitter_id) of the tagged celebrity / movie (exact name match);
 - the post URL must really appear in Google results (never made up, never from AI memory);
 - X and YouTube posts are also checked with their public oEmbed (author must be the official account);
-- the post text must match the topic words (names removed);
+- the post text must match the topic words (names removed) and, for news, the post must be recent (max_age_days);
+- IMAGES: only visuals of THIS news - the 16:9 thumbnail of an official YouTube video about it (never a general
+  photo of the person, never a news-site photo);
 - no official post found -> no embed (the article is still written).
 
 The block travels to Strapi as a fenced ```embed code block; Strapi keeps it as a code block with
@@ -18,6 +20,7 @@ from __future__ import annotations
 
 import html as htmllib
 import re
+from datetime import date, timedelta
 from typing import Awaitable, Callable
 
 import httpx
@@ -193,6 +196,36 @@ def topic_words(keyword: str, h1: str, names: list) -> str:
     return ""
 
 
+MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
+
+
+def age_days(text: str, today: date | None = None) -> int | None:
+    """Age of a post from Google's date ("2 days ago", "Dec 23, 2026", "23 Dec 2026") or X's oEmbed date. None = unknown."""
+    today = today or date.today()
+    t = str(text or "").lower()
+    m = re.search(r"(\d+)\s*(minute|min|hour|hr|day|week|month|year)s?\s+ago", t)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        return {"minute": 0, "min": 0, "hour": 0, "hr": 0, "day": n, "week": 7 * n, "month": 30 * n, "year": 365 * n}[unit]
+    for rx, order in ((r"\b([a-z]{3})[a-z]*\.? (\d{1,2}),? (20\d\d)", "mdy"), (r"\b(\d{1,2}) ([a-z]{3})[a-z]*,? (20\d\d)", "dmy")):
+        m = re.search(rx, t)
+        if m:
+            mon, day = (m.group(1), m.group(2)) if order == "mdy" else (m.group(2), m.group(1))
+            if mon[:3] in MONTHS:
+                try:
+                    return (today - date(int(m.group(3)), MONTHS[mon[:3]], int(day))).days
+                except ValueError:
+                    return None
+    return None
+
+
+def too_old(texts: list, max_age_days: int | None) -> bool:
+    if not max_age_days:
+        return False
+    ages = [a for a in (age_days(x) for x in texts) if a is not None]
+    return bool(ages) and min(ages) > max_age_days
+
+
 def post_author(platform: str, url: str, item: dict) -> str | None:
     m = POST_RX[platform].match(url)
     if not m or platform == "YouTube":   # a YouTube channel is only known from YouTube's oEmbed
@@ -233,7 +266,7 @@ def candidate_posts(responses: list, handles: Handles, topic: str) -> list:
                     continue
                 seen.add(key)
                 text = f"{item.get('title') or ''} {item.get('snippet') or ''}"
-                out.append({"platform": platform, "url": url, "id": key, "handle": author,
+                out.append({"platform": platform, "url": url, "id": key, "handle": author, "date": str(item.get("date") or ""),
                             "why": handles[platform].get(author, "") if author else "",
                             "text": text.strip(), "score": relevance(topic, text)})
     order = {"Instagram": 0, "Twitter": 1, "YouTube": 2}
@@ -274,8 +307,11 @@ def youtube_html(video_id: str, title: str) -> str:
             'referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>')
 
 
-async def choose_embed(client: httpx.AsyncClient, responses: list, handles: Handles, topic: str) -> dict | None:
+async def choose_embed(client: httpx.AsyncClient, responses: list, handles: Handles, topic: str,
+                       max_age_days: int | None = None, skip: set | None = None) -> dict | None:
     for post in candidate_posts(responses, handles, topic):
+        if post["id"] in (skip or set()) or too_old([post["date"], post["text"]], max_age_days):
+            continue
         if post["platform"] == "Instagram":
             if relevant(topic, post["text"]):
                 return {**post, "html": instagram_html(post["url"])}
@@ -288,7 +324,7 @@ async def choose_embed(client: httpx.AsyncClient, responses: list, handles: Hand
                 continue
             author = _handle("Twitter", str(data.get("author_url") or ""))
             text = htmllib.unescape(re.sub(r"<[^>]+>", " ", str(data["html"]))).strip()
-            if author != post["handle"] or not relevant(topic, post["text"] + " " + text):
+            if author != post["handle"] or not relevant(topic, post["text"] + " " + text) or too_old([text], max_age_days):
                 continue
             return {**post, "text": text, "html": x_html(data["html"])}
         # YouTube: the channel from oEmbed must be an official channel
@@ -334,11 +370,29 @@ def insert_embed(markdown: str, block_html: str, text: str) -> str:
     return "\n".join(lines[:best + 1] + ["", block, ""] + lines[best + 1:])
 
 
+async def news_images(client: httpx.AsyncClient, responses: list, handles: Handles, topic: str,
+                      max_age_days: int | None, skip: set, limit: int = 2) -> list:
+    """16:9 thumbnails of OFFICIAL YouTube videos about THIS news (channel checked by oEmbed, topic + date checked).
+    The video already embedded is skipped. Nothing else ever becomes a body image."""
+    out, used = [], set(skip)
+    yt_only = {"Instagram": {}, "Twitter": {}, "YouTube": handles.get("YouTube", {})}
+    while len(out) < limit:
+        v = await choose_embed(client, responses, yt_only, topic, max_age_days, used)
+        if not v:
+            break
+        used.add(v["id"])
+        out.append({"kind": "youtube_thumbnail", "name": v["text"][:90] or "YouTube video",
+                    "url": f"https://i.ytimg.com/vi/{v['id']}/maxresdefault.jpg", "video": v["url"],
+                    "alt": v["text"][:120], "credit": f"Image: {v['text'][:90]} - YouTube / {v['handle']}",
+                    "why": v["why"]})
+    return out
+
+
 async def add_official_embed(client: httpx.AsyncClient, article: dict, responses: list, keyword: str,
                              tags: list, search: SearchFn | None, tmdb_key: str,
-                             known: list | None = None) -> tuple:
-    """Find one official post and put it in article['content_markdown'].
-    Returns (what was embedded or None, a short reason for the editor report)."""
+                             known: list | None = None, max_age_days: int | None = None) -> tuple:
+    """Find one official post about THIS news and put it in article['content_markdown'].
+    Returns (what was embedded or None, a short reason for the editor report, news images)."""
     responses = list(responses)
     names = list(tags) + [str(_kg(r).get("title") or "") for r in responses] + \
         [str(k.get("name") or "") for k in (known or []) if isinstance(k, dict)]
@@ -351,19 +405,21 @@ async def add_official_embed(client: httpx.AsyncClient, article: dict, responses
         names.append(str(_kg(extra).get("title") or ""))
         handles = merge_handles(handles, knowledge_panel_handles([extra]))
     if not any(handles.values()):
-        return None, "no official account found (not in the EntertainIndia profiles, Google knowledge panel or TMDB)"
+        return None, "no official account found (not in the EntertainIndia profiles, Google knowledge panel or TMDB)", []
     topic = topic_words(keyword, article.get("h1") or "", names)
     if not topic:
-        return None, "the keyword has no topic words besides the names"
-    chosen = await choose_embed(client, responses, handles, topic)
+        return None, "the keyword has no topic words besides the names", []
+    chosen = await choose_embed(client, responses, handles, topic, max_age_days)
     if not chosen and search:
         for q in post_queries(handles, topic):
             extra = await search({"q": q, "_purpose": "official social post"})
-            chosen = await choose_embed(client, [extra], handles, topic)
+            responses.append(extra)
+            chosen = await choose_embed(client, [extra], handles, topic, max_age_days)
             if chosen:
                 break
+    images = await news_images(client, responses, handles, topic, max_age_days, {chosen["id"]} if chosen else set())
     found = ", ".join(f"{p} {h if h.startswith('@') else '@' + h}" for p in PLATFORMS for h in handles.get(p, {}))
     if not chosen:
-        return None, f"official accounts {found}: no post about this topic in the Google results"
+        return None, f"official accounts {found}: no recent post about this news in the Google results", images
     article["content_markdown"] = insert_embed(article.get("content_markdown") or "", chosen["html"], chosen["text"])
-    return {k: chosen[k] for k in ("platform", "url", "handle", "why")}, f"official accounts {found}"
+    return {k: chosen[k] for k in ("platform", "url", "handle", "why")}, f"official accounts {found}", images

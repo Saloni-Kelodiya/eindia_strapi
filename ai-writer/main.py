@@ -127,7 +127,6 @@ app.include_router(movie_awards_router)
 # Movie automation (movie.py): POST /movie-writer
 from movie import router as movie_router  # noqa: E402
 import social_embed  # noqa: E402
-import free_photos  # noqa: E402
 app.include_router(movie_router)
 
 class WriterError(Exception):
@@ -3175,8 +3174,10 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         report["cms"] = cms
 
         # ONE Instagram / X embed from an OFFICIAL account (Google knowledge panel / TMDB handle), HTML block in the body
-        embed, why_embed = await official_embed(inp, article, list(searches), cms.get("tags") or [])
+        inp["_is_news"] = inp["content_type"] == "news" or cms.get("main_category") == "news"
+        embed, why_embed, photos = await official_embed(inp, article, list(searches), cms.get("tags") or [])
         report["social_embed"] = {"embed": embed, "why": why_embed}
+        report["news_images"] = photos
         if embed:
             notes.append(f"EMBED: {embed['platform']} post by {embed['handle'] if embed['handle'].startswith('@') else '@' + embed['handle']} "
                          f"(official, per {embed['why']}): {embed['url']} - check that it fits before publishing.")
@@ -3184,8 +3185,6 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
             notes.append(f"EMBED: none - {why_embed}.")
         if inp.get("_short_note"):
             notes.append(inp["_short_note"])
-        photos = await commons_photos(cms.get("tags") or [])
-        report["free_photos"] = photos
 
         elapsed = time.monotonic() - started
         log.info("[ai-writer] done in %.0fs: %s", elapsed, article.get("h1"))
@@ -3201,8 +3200,8 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
             "editor_notes": "\n".join(notes)[:8000],
             "image_alt": cms["primary_image_alt"],
             "cms": cms,
-            # free-licence photos Strapi may put in the body (16:9 crop) when its own media has none
-            "photos": photos,
+            # visuals of THIS news only: 16:9 thumbnails of official YouTube videos about it (Strapi adds them)
+            "news_images": photos,
         }
         report.update(result=response, seconds=round(elapsed))
         save_report(report)
@@ -3214,17 +3213,8 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         return JSONResponse(explain_error(e), status_code=502)
 
 
-async def commons_photos(tags: list[str]) -> list[dict]:
-    try:
-        async with httpx.AsyncClient(follow_redirects=True) as client:
-            return await free_photos.free_photos(client, tags)
-    except Exception as e:  # noqa: BLE001
-        log.warning("[ai-writer] free photos skipped: %s", str(e)[:200])
-        return []
-
-
 async def official_embed(inp: dict, article: dict, searches: list[dict], tags: list[str]) -> tuple:
-    """Never fails the article: any problem just means no embed. Returns (embed or None, reason)."""
+    """Never fails the article: any problem just means no embed. Returns (embed or None, reason, news images)."""
     try:
         async with httpx.AsyncClient(follow_redirects=True, headers={"User-Agent": "Mozilla/5.0"}) as client:
             async def search(query: dict) -> dict:
@@ -3233,10 +3223,11 @@ async def official_embed(inp: dict, article: dict, searches: list[dict], tags: l
 
             return await social_embed.add_official_embed(
                 client, article, searches, inp["keyword"], tags, search, os.getenv("TMDB_API_KEY", "").strip(),
-                inp.get("official_handles"))
+                inp.get("official_handles"),
+                45 if inp.get("_is_news") else 365)   # news: post at most 45 days old; other articles: 1 year
     except Exception as e:  # noqa: BLE001
         log.warning("[ai-writer] social embed skipped: %s", str(e)[:200])
-        return None, f"error: {str(e)[:120]}"
+        return None, f"error: {str(e)[:120]}", []
 
 
 # --------------------------------------------------------------------------

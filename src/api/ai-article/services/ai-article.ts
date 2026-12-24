@@ -295,11 +295,9 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
         generation_error: null,
       };
 
-      // up to 2 images in 16:9 (own profile / movie media, else a free Commons photo) - never fails the article
+      // up to 2 images in 16:9, only visuals of THIS news (official YouTube video thumbnails) - never fails the article
       try {
-        const media = await addBodyImages(strapi, data.content, {
-          tags: cms.tags || [], lang: data.language, photos: (result as any).photos || [], slug: data.slug,
-        });
+        const media = await addBodyImages(strapi, data.content, { images: (result as any).news_images || [], slug: data.slug });
         data.content = media.blocks;
         if (media.notes.length) data.editor_notes = [data.editor_notes, ...media.notes].filter(Boolean).join('\n');
       } catch (e: any) {
