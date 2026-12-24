@@ -7,6 +7,7 @@ import os from 'os';
 import path from 'path';
 import { markdownToBlocks } from '../utils/markdown-to-blocks';
 import { blocksToMarkdown } from '../utils/blocks-to-markdown';
+import { addBodyImages, officialHandles } from '../utils/article-media';
 
 const UID = 'api::ai-article.ai-article';
 const ARTICLE = 'api::article.article';
@@ -230,9 +231,15 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
         authorName = author?.name ?? null;
       }
 
+      // verified social accounts of celebrity profiles named in the keyword -> official embed in the body
+      const official_handles = await officialHandles(strapi, `${input.keyword} ${input.h1 || ''}`).catch((e: any) => {
+        strapi.log.warn(`[ai-writer] official handles lookup failed: ${e?.message || e}`);
+        return [];
+      });
+
       const result: AiWriterArticle = await postJson(
         webhookUrl,
-        { ...input, author_name: authorName, ...(await this.learningPayload(input)) },
+        { ...input, author_name: authorName, official_handles, ...(await this.learningPayload(input)) },
         secret ? { 'x-ai-writer-secret': secret } : {}
       );
 
@@ -287,6 +294,15 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
         generation_status: 'ready',
         generation_error: null,
       };
+
+      // up to 2 images in 16:9, only visuals of THIS news (official YouTube video thumbnails) - never fails the article
+      try {
+        const media = await addBodyImages(strapi, data.content, { images: (result as any).news_images || [], slug: data.slug });
+        data.content = media.blocks;
+        if (media.notes.length) data.editor_notes = [data.editor_notes, ...media.notes].filter(Boolean).join('\n');
+      } catch (e: any) {
+        strapi.log.warn(`[ai-writer] body images skipped: ${e?.message || e}`);
+      }
 
       await strapi.documents(UID).update({ documentId, data });
 

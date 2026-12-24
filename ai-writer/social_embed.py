@@ -1,11 +1,16 @@
-"""One Instagram / X (Twitter) embed for the AI article body - ONLY from an official account.
+"""One Instagram / X (Twitter) / YouTube embed for the AI article body - ONLY from an official account.
 
 Rules (Dec 2026, editor's choice):
 - at most ONE embed per article, placed as an HTML block right under the section heading it fits best;
-- the post must come from an OFFICIAL handle: the handles Google's knowledge panel lists for the topic,
-  or the instagram_id / twitter_id TMDB keeps for the celebrity / movie the article is tagged with;
-- the post URL must really appear in this run's Google results (never made up, never from AI memory);
-- X posts are also checked with X's public oEmbed (author must be the official handle);
+- the post must come from an OFFICIAL account. Official handles come from:
+    1. Strapi: verified social accounts of the celebrity profiles named in the keyword (sent as official_handles),
+    2. Google's knowledge panel (a plain search for the person's name when the keyword search shows none),
+    3. TMDB external_ids (instagram_id / twitter_id) of the tagged celebrity / movie (exact name match);
+- the post URL must really appear in Google results (never made up, never from AI memory);
+- X and YouTube posts are also checked with their public oEmbed (author must be the official account);
+- the post text must match the topic words (names removed) and, for news, the post must be recent (max_age_days);
+- IMAGES: only visuals of THIS news - the 16:9 thumbnail of an official YouTube video about it (never a general
+  photo of the person, never a news-site photo);
 - no official post found -> no embed (the article is still written).
 
 The block travels to Strapi as a fenced ```embed code block; Strapi keeps it as a code block with
@@ -15,39 +20,51 @@ from __future__ import annotations
 
 import html as htmllib
 import re
+from datetime import date, timedelta
 from typing import Awaitable, Callable
 
 import httpx
 
+PLATFORMS = ("Instagram", "Twitter", "YouTube")
 POST_RX = {
     "Instagram": re.compile(
         r"^https?://(?:www\.)?instagram\.com/(?:([A-Za-z0-9._]{1,30})/)?(p|reel|reels|tv)/([A-Za-z0-9_-]{5,40})", re.I),
     "Twitter": re.compile(
         r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/status(?:es)?/(\d{5,25})", re.I),
+    "YouTube": re.compile(
+        r"^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?(?:.*&)?v=|shorts/|live/)|youtu\.be/)()([A-Za-z0-9_-]{11})", re.I),
 }
 PROFILE_RX = {
     "Instagram": re.compile(r"^https?://(?:www\.)?instagram\.com/([A-Za-z0-9._]{1,30})/?(?:[?#].*)?$", re.I),
     "Twitter": re.compile(r"^https?://(?:www\.|mobile\.)?(?:x|twitter)\.com/([A-Za-z0-9_]{1,15})/?(?:[?#].*)?$", re.I),
+    "YouTube": re.compile(r"^https?://(?:www\.|m\.)?youtube\.com/(@[A-Za-z0-9._-]{2,40}|channel/UC[A-Za-z0-9_-]{20,24}"
+                          r"|c/[A-Za-z0-9._-]{2,60}|user/[A-Za-z0-9._-]{2,60})/?(?:[?#].*)?$", re.I),
 }
 NOT_HANDLES = {"p", "reel", "reels", "tv", "explore", "stories", "accounts", "home", "search", "i", "intent",
                "share", "hashtag", "login", "signup", "about", "privacy", "tos", "settings"}
 STOP = {"the", "and", "for", "with", "from", "that", "this", "what", "which", "when", "where", "who", "how",
         "why", "are", "was", "were", "will", "new", "latest", "about", "news", "today", "2025", "2026", "2027",
-        "instagram", "twitter", "post", "video", "reel", "viral", "official"}
+        "instagram", "twitter", "youtube", "post", "video", "reel", "viral", "official", "his", "her", "their"}
 WORDS = re.compile(r"[a-z0-9ऀ-ॿ]+")
-SKIP_SECTIONS = re.compile(r"faq|frequently|quick overview|at a glance|final (word|thought)|conclusion|sawal", re.I)
+SKIP_SECTIONS = re.compile(r"faq|frequently|quick overview|at a glance|final (word|thought|verdict)|conclusion|sawal", re.I)
 
 SearchFn = Callable[[dict], Awaitable[dict]]
+Handles = dict  # platform -> {handle: why it counts as official}
+
+
+def empty() -> Handles:
+    return {p: {} for p in PLATFORMS}
 
 
 def _handle(platform: str, url: str) -> str | None:
     m = PROFILE_RX[platform].match(str(url or "").strip())
-    if m and m.group(1).lower() not in NOT_HANDLES:
-        return m.group(1).lower()
-    return None
+    if not m:
+        return None
+    h = m.group(1).lower()
+    return None if h in NOT_HANDLES else h
 
 
-def _walk_urls(obj, out: list[str]) -> None:
+def _walk_urls(obj, out: list) -> None:
     if isinstance(obj, dict):
         for v in obj.values():
             _walk_urls(v, out)
@@ -58,26 +75,48 @@ def _walk_urls(obj, out: list[str]) -> None:
         out.append(obj)
 
 
-def knowledge_panel_handles(responses: list[dict]) -> dict[str, dict[str, str]]:
+def _kg(res) -> dict:
+    return (res.get("knowledge_graph") or res.get("knowledgeGraph") or {}) if isinstance(res, dict) else {}
+
+
+def knowledge_panel_handles(responses: list) -> Handles:
     """Official handles from Google's knowledge panel (SerpAPI knowledge_graph / Serper knowledgeGraph)."""
-    found: dict[str, dict[str, str]] = {"Instagram": {}, "Twitter": {}}
+    found = empty()
     for res in responses:
-        if not isinstance(res, dict):
-            continue
-        urls: list[str] = []
-        _walk_urls(res.get("knowledge_graph") or res.get("knowledgeGraph") or {}, urls)
+        urls: list = []
+        _walk_urls(_kg(res), urls)
         for url in urls:
-            for platform in found:
+            for platform in PLATFORMS:
                 h = _handle(platform, url)
                 if h:
                     found[platform].setdefault(h, "Google knowledge panel")
     return found
 
 
-async def tmdb_handles(client: httpx.AsyncClient, names: list[str], tmdb_key: str,
-                       base: str = "https://api.themoviedb.org/3") -> dict[str, dict[str, str]]:
+def strapi_handles(items: list) -> Handles:
+    """official_handles sent by Strapi: verified social accounts of celebrity profiles named in the keyword."""
+    found = empty()
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        platform = {"twitter": "Twitter", "x": "Twitter", "instagram": "Instagram", "youtube": "YouTube"}.get(
+            str(it.get("platform") or "").strip().lower())
+        if not platform:
+            continue
+        who = str(it.get("name") or "").strip()
+        h = _handle(platform, str(it.get("url") or "")) if it.get("url") else None
+        if not h and it.get("username"):
+            u = str(it["username"]).strip().lstrip("@").lower()
+            h = ("@" + u) if platform == "YouTube" and not u.startswith(("channel/", "c/", "user/")) else u
+        if h and h not in NOT_HANDLES:
+            found[platform].setdefault(h, f"EntertainIndia profile ({who})" if who else "EntertainIndia profile")
+    return found
+
+
+async def tmdb_handles(client: httpx.AsyncClient, names: list, tmdb_key: str,
+                       base: str = "https://api.themoviedb.org/3") -> Handles:
     """instagram_id / twitter_id TMDB keeps for the tagged celebrities and movies (exact name match only)."""
-    found: dict[str, dict[str, str]] = {"Instagram": {}, "Twitter": {}}
+    found = empty()
     if not tmdb_key:
         return found
 
@@ -110,7 +149,43 @@ async def tmdb_handles(client: httpx.AsyncClient, names: list[str], tmdb_key: st
     return found
 
 
-def topic_words(keyword: str, h1: str, names: list[str]) -> str:
+def merge_handles(*sets: Handles) -> Handles:
+    out = empty()
+    for s in sets:
+        for platform, handles in (s or {}).items():
+            for h, why in handles.items():
+                out.setdefault(platform, {}).setdefault(h, why)
+    return out
+
+
+def _items(res: dict) -> list:
+    if not isinstance(res, dict) or res.get("skipped"):
+        return []
+    return [r for key in ("organic_results", "top_stories", "news_results", "inline_videos", "video_results")
+            for r in (res.get(key) or []) if isinstance(r, dict)]
+
+
+def _terms(text: str) -> list:
+    return list(dict.fromkeys(t for t in WORDS.findall(text.lower()) if len(t) >= 3 and t not in STOP))
+
+
+def relevance(topic: str, text: str) -> float:
+    """Share of the TOPIC words (names already removed by topic_words) found in the post's text."""
+    terms = _terms(topic)
+    if not terms:
+        return 0.0
+    flat = " ".join(WORDS.findall(text.lower()))
+    return sum(1 for t in terms if t in flat) / len(terms)
+
+
+def relevant(topic: str, text: str) -> bool:
+    """At least 2 topic words in the post text (or every topic word when the topic has only one)."""
+    terms = _terms(topic)
+    flat = " ".join(WORDS.findall(text.lower()))
+    return bool(terms) and sum(1 for t in terms if t in flat) >= min(2, len(terms))
+
+
+def topic_words(keyword: str, h1: str, names: list) -> str:
     """The keyword minus the people / title names: an official post must match the topic, not just the name.
     A bare-name keyword ("Yung DSA") falls back to the article's H1 minus the name."""
     skip = {t for n in names for t in _terms(n)}
@@ -121,38 +196,39 @@ def topic_words(keyword: str, h1: str, names: list[str]) -> str:
     return ""
 
 
-def merge_handles(*sets: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
-    out: dict[str, dict[str, str]] = {"Instagram": {}, "Twitter": {}}
-    for s in sets:
-        for platform, handles in (s or {}).items():
-            for h, why in handles.items():
-                out.setdefault(platform, {}).setdefault(h, why)
-    return out
+MONTHS = {m: i for i, m in enumerate(["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"], 1)}
 
 
-def _items(res: dict) -> list[dict]:
-    if not isinstance(res, dict) or res.get("skipped"):
-        return []
-    return [r for key in ("organic_results", "top_stories", "news_results", "inline_videos")
-            for r in (res.get(key) or []) if isinstance(r, dict)]
+def age_days(text: str, today: date | None = None) -> int | None:
+    """Age of a post from Google's date ("2 days ago", "Dec 23, 2026", "23 Dec 2026") or X's oEmbed date. None = unknown."""
+    today = today or date.today()
+    t = str(text or "").lower()
+    m = re.search(r"(\d+)\s*(minute|min|hour|hr|day|week|month|year)s?\s+ago", t)
+    if m:
+        n, unit = int(m.group(1)), m.group(2)
+        return {"minute": 0, "min": 0, "hour": 0, "hr": 0, "day": n, "week": 7 * n, "month": 30 * n, "year": 365 * n}[unit]
+    for rx, order in ((r"\b([a-z]{3})[a-z]*\.? (\d{1,2}),? (20\d\d)", "mdy"), (r"\b(\d{1,2}) ([a-z]{3})[a-z]*,? (20\d\d)", "dmy")):
+        m = re.search(rx, t)
+        if m:
+            mon, day = (m.group(1), m.group(2)) if order == "mdy" else (m.group(2), m.group(1))
+            if mon[:3] in MONTHS:
+                try:
+                    return (today - date(int(m.group(3)), MONTHS[mon[:3]], int(day))).days
+                except ValueError:
+                    return None
+    return None
 
 
-def _terms(text: str) -> list[str]:
-    return list(dict.fromkeys(t for t in WORDS.findall(text.lower()) if len(t) >= 3 and t not in STOP))
-
-
-def relevance(keyword: str, text: str) -> float:
-    """Share of the TOPIC words (names already removed by topic_words) found in the post's text."""
-    terms = _terms(keyword)
-    if not terms:
-        return 0.0
-    flat = " ".join(WORDS.findall(text.lower()))
-    return sum(1 for t in terms if t in flat) / len(terms)
+def too_old(texts: list, max_age_days: int | None) -> bool:
+    if not max_age_days:
+        return False
+    ages = [a for a in (age_days(x) for x in texts) if a is not None]
+    return bool(ages) and min(ages) > max_age_days
 
 
 def post_author(platform: str, url: str, item: dict) -> str | None:
     m = POST_RX[platform].match(url)
-    if not m:
+    if not m or platform == "YouTube":   # a YouTube channel is only known from YouTube's oEmbed
         return None
     if platform == "Twitter" or m.group(1):
         h = m.group(1).lower()
@@ -166,30 +242,42 @@ def post_author(platform: str, url: str, item: dict) -> str | None:
     return None
 
 
-def official_posts(responses: list[dict], handles: dict[str, dict[str, str]], keyword: str) -> list[dict]:
-    """Posts in the Google results whose author is an official handle, most relevant first."""
+def candidate_posts(responses: list, handles: Handles, topic: str) -> list:
+    """Posts in the Google results that may be official: Instagram / X by handle, YouTube checked later by oEmbed."""
     out, seen = [], set()
     for res in responses:
         for item in _items(res):
-            url = str(item.get("link") or item.get("url") or "").split("?")[0]
-            for platform in POST_RX:
-                author = post_author(platform, url, item)
-                if not author or author not in handles.get(platform, {}):
+            raw = str(item.get("link") or item.get("url") or "")
+            for platform in PLATFORMS:
+                url = raw if platform == "YouTube" else raw.split("?")[0]
+                m = POST_RX[platform].match(url)
+                if not m:
                     continue
-                key = POST_RX[platform].match(url).group(POST_RX[platform].groups)
+                author = None
+                if platform == "YouTube":
+                    if not handles.get("YouTube"):
+                        continue
+                else:
+                    author = post_author(platform, url, item)
+                    if not author or author not in handles.get(platform, {}):
+                        continue
+                key = m.group(POST_RX[platform].groups)
                 if key in seen:
                     continue
                 seen.add(key)
                 text = f"{item.get('title') or ''} {item.get('snippet') or ''}"
-                out.append({"platform": platform, "url": url, "handle": author, "why": handles[platform][author],
-                            "text": text.strip(), "score": relevance(keyword, text)})
-    return sorted(out, key=lambda p: (-p["score"], p["platform"] != "Instagram"))
+                out.append({"platform": platform, "url": url, "id": key, "handle": author, "date": str(item.get("date") or ""),
+                            "why": handles[platform].get(author, "") if author else "",
+                            "text": text.strip(), "score": relevance(topic, text)})
+    order = {"Instagram": 0, "Twitter": 1, "YouTube": 2}
+    return sorted(out, key=lambda p: (-p["score"], order[p["platform"]]))
 
 
-async def x_oembed(client: httpx.AsyncClient, url: str) -> dict | None:
+async def oembed(client: httpx.AsyncClient, platform: str, url: str) -> dict | None:
+    endpoint, params = {"Twitter": ("https://publish.twitter.com/oembed", {"dnt": "true", "omit_script": "true"}),
+                        "YouTube": ("https://www.youtube.com/oembed", {"format": "json"})}[platform]
     try:
-        r = await client.get("https://publish.twitter.com/oembed",
-                             params={"url": url, "dnt": "true", "omit_script": "true"}, timeout=15)
+        r = await client.get(endpoint, params={"url": url, **params}, timeout=15)
         return r.json() if r.status_code == 200 else None
     except Exception:  # noqa: BLE001
         return None
@@ -212,23 +300,57 @@ def x_html(oembed_html: str) -> str:
     return oembed_html.strip() + '\n<script async src="https://platform.twitter.com/widgets.js" charset="utf-8"></script>'
 
 
-async def choose_embed(client: httpx.AsyncClient, responses: list[dict], handles: dict[str, dict[str, str]],
-                       keyword: str, min_score: float = 0.5) -> dict | None:
-    for post in official_posts(responses, handles, keyword):
+def youtube_html(video_id: str, title: str) -> str:
+    return (f'<iframe width="560" height="315" src="https://www.youtube.com/embed/{video_id}" '
+            f'title="{htmllib.escape(title or "YouTube video", quote=True)}" frameborder="0" '
+            'allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" '
+            'referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>')
+
+
+async def choose_embed(client: httpx.AsyncClient, responses: list, handles: Handles, topic: str,
+                       max_age_days: int | None = None, skip: set | None = None) -> dict | None:
+    for post in candidate_posts(responses, handles, topic):
+        if post["id"] in (skip or set()) or too_old([post["date"], post["text"]], max_age_days):
+            continue
         if post["platform"] == "Instagram":
-            if post["score"] < min_score:
+            if relevant(topic, post["text"]):
+                return {**post, "html": instagram_html(post["url"])}
+            continue
+        data = await oembed(client, post["platform"], post["url"])
+        if not data:
+            continue
+        if post["platform"] == "Twitter":
+            if not data.get("html"):
                 continue
-            return {**post, "html": instagram_html(post["url"])}
-        data = await x_oembed(client, post["url"])
-        if not data or not data.get("html"):
+            author = _handle("Twitter", str(data.get("author_url") or ""))
+            text = htmllib.unescape(re.sub(r"<[^>]+>", " ", str(data["html"]))).strip()
+            if author != post["handle"] or not relevant(topic, post["text"] + " " + text) or too_old([text], max_age_days):
+                continue
+            return {**post, "text": text, "html": x_html(data["html"])}
+        # YouTube: the channel from oEmbed must be an official channel
+        author = _handle("YouTube", str(data.get("author_url") or ""))
+        if not author or author not in handles.get("YouTube", {}):
             continue
-        author = _handle("Twitter", str(data.get("author_url") or ""))
-        text = re.sub(r"<[^>]+>", " ", str(data["html"]))
-        score = max(post["score"], relevance(keyword, text))
-        if author != post["handle"] or score < min_score:
+        title = str(data.get("title") or "")
+        if not relevant(topic, post["text"] + " " + title):
             continue
-        return {**post, "score": score, "text": htmllib.unescape(text).strip(), "html": x_html(data["html"])}
+        return {**post, "handle": author, "why": handles["YouTube"][author], "text": title,
+                "html": youtube_html(post["id"], title)}
     return None
+
+
+def post_queries(handles: Handles, topic: str, limit: int = 2) -> list:
+    """Searches that list an official account's posts about the topic (Instagram first, then X, then YouTube)."""
+    out = []
+    for platform in PLATFORMS:
+        for h in list(handles.get(platform, {}))[:1]:
+            if platform == "Instagram":
+                out.append(f"{h} instagram {topic}")
+            elif platform == "Twitter":
+                out.append(f"site:x.com/{h} {topic}")
+            else:
+                out.append(f"{h.lstrip('@').split('/')[-1]} youtube {topic}")
+    return out[:limit]
 
 
 def insert_embed(markdown: str, block_html: str, text: str) -> str:
@@ -248,24 +370,56 @@ def insert_embed(markdown: str, block_html: str, text: str) -> str:
     return "\n".join(lines[:best + 1] + ["", block, ""] + lines[best + 1:])
 
 
-async def add_official_embed(client: httpx.AsyncClient, article: dict, responses: list[dict], keyword: str,
-                             tags: list[str], search: SearchFn | None, tmdb_key: str) -> dict | None:
-    """Find one official post and put it in article['content_markdown']. Returns what was embedded (or None)."""
-    handles = merge_handles(knowledge_panel_handles(responses), await tmdb_handles(client, tags, tmdb_key))
+async def news_images(client: httpx.AsyncClient, responses: list, handles: Handles, topic: str,
+                      max_age_days: int | None, skip: set, limit: int = 2) -> list:
+    """16:9 thumbnails of OFFICIAL YouTube videos about THIS news (channel checked by oEmbed, topic + date checked).
+    The video already embedded is skipped. Nothing else ever becomes a body image."""
+    out, used = [], set(skip)
+    yt_only = {"Instagram": {}, "Twitter": {}, "YouTube": handles.get("YouTube", {})}
+    while len(out) < limit:
+        v = await choose_embed(client, responses, yt_only, topic, max_age_days, used)
+        if not v:
+            break
+        used.add(v["id"])
+        out.append({"kind": "youtube_thumbnail", "name": v["text"][:90] or "YouTube video",
+                    "url": f"https://i.ytimg.com/vi/{v['id']}/maxresdefault.jpg", "video": v["url"],
+                    "alt": v["text"][:120], "credit": f"Image: {v['text'][:90]} - YouTube / {v['handle']}",
+                    "why": v["why"]})
+    return out
+
+
+async def add_official_embed(client: httpx.AsyncClient, article: dict, responses: list, keyword: str,
+                             tags: list, search: SearchFn | None, tmdb_key: str,
+                             known: list | None = None, max_age_days: int | None = None) -> tuple:
+    """Find one official post about THIS news and put it in article['content_markdown'].
+    Returns (what was embedded or None, a short reason for the editor report, news images)."""
+    responses = list(responses)
+    names = list(tags) + [str(_kg(r).get("title") or "") for r in responses] + \
+        [str(k.get("name") or "") for k in (known or []) if isinstance(k, dict)]
+    handles = merge_handles(strapi_handles(known or []), knowledge_panel_handles(responses),
+                            await tmdb_handles(client, tags, tmdb_key))
+    if not any(handles.values()) and search and tags:
+        # the keyword search showed no knowledge panel: search the main person / title by name
+        extra = await search({"q": tags[0], "_purpose": "official accounts (knowledge panel)"})
+        responses.append(extra)
+        names.append(str(_kg(extra).get("title") or ""))
+        handles = merge_handles(handles, knowledge_panel_handles([extra]))
     if not any(handles.values()):
-        return None
-    names = list(tags) + [str((r.get("knowledge_graph") or r.get("knowledgeGraph") or {}).get("title") or "")
-                          for r in responses if isinstance(r, dict)]
+        return None, "no official account found (not in the EntertainIndia profiles, Google knowledge panel or TMDB)", []
     topic = topic_words(keyword, article.get("h1") or "", names)
     if not topic:
-        return None
-    chosen = await choose_embed(client, responses, handles, topic)
+        return None, "the keyword has no topic words besides the names", []
+    chosen = await choose_embed(client, responses, handles, topic, max_age_days)
     if not chosen and search:
-        # one extra Google search that tends to list Instagram / X posts with their handle
-        extra = await search({"q": f"{keyword} instagram", "_purpose": "official social post"})
-        responses = list(responses) + [extra]
-        chosen = await choose_embed(client, [extra], handles, topic)
+        for q in post_queries(handles, topic):
+            extra = await search({"q": q, "_purpose": "official social post"})
+            responses.append(extra)
+            chosen = await choose_embed(client, [extra], handles, topic, max_age_days)
+            if chosen:
+                break
+    images = await news_images(client, responses, handles, topic, max_age_days, {chosen["id"]} if chosen else set())
+    found = ", ".join(f"{p} {h if h.startswith('@') else '@' + h}" for p in PLATFORMS for h in handles.get(p, {}))
     if not chosen:
-        return None
+        return None, f"official accounts {found}: no recent post about this news in the Google results", images
     article["content_markdown"] = insert_embed(article.get("content_markdown") or "", chosen["html"], chosen["text"])
-    return {k: chosen[k] for k in ("platform", "url", "handle", "why", "score")}
+    return {k: chosen[k] for k in ("platform", "url", "handle", "why")}, f"official accounts {found}", images
