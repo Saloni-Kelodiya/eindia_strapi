@@ -1,6 +1,8 @@
 import type { Core } from '@strapi/strapi';
 import { registerAiWriter } from './api/ai-article/ai-writer';
-import { startAiWriter } from './ai-writer-process';
+import { registerCelebrityWriter } from './api/celebrities-profile/admin-routes';
+import { registerMovieAwards, registerMovieWriter } from './api/movie/admin-routes';
+import { startAiWriter, stopAiWriter } from './ai-writer-process';
 import { fillWebStoryFromUrl, WEB_STORY_UID } from './utils/webStoryFetch';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -66,6 +68,9 @@ export default {
 
   // ─── 1. AI WRITER REGISTER ──────────────────────────────────────────────
   registerAiWriter(strapi);
+  registerCelebrityWriter(strapi); // Admin → Celebrity Profiles
+  registerMovieAwards(strapi);     // Admin → Movie Awards
+  registerMovieWriter(strapi);     // Admin → Movie Automation
 
   // ─── 2. SOCKET LOGIC ────────────────────────────────────────────────────
   strapi.server.use(async (ctx, next) => {
@@ -168,8 +173,15 @@ export default {
     return result;
   });
 },
+  destroy() {
+    stopAiWriter();
+  },
+
   async bootstrap({ strapi }: { strapi: Core.Strapi }) {
     console.log('🚀 MASTER FILE (TS): Strapi Bootstrapped Successfully!');
+
+    // Mark AI articles that were still generating when Strapi stopped as failed (use Retry)
+    await (strapi.service('api::ai-article.ai-article') as any).failInterruptedJobs();
 
     // ─── 5. AI WRITER START ───────────────────────────────────────────────────
     startAiWriter(strapi).catch((error: Error) => {

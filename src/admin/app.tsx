@@ -1,5 +1,6 @@
 import type { StrapiApp } from '@strapi/strapi/admin';
-import { Feather } from '@strapi/icons';
+// Each automation has its own sidebar icon (Feather belongs to the Content Manager).
+import { Crown, Pencil, Play, User } from '@strapi/icons';
 
 export default {
   config: {
@@ -9,9 +10,36 @@ export default {
     // Section 1: keyword daalo → Python AI writer research karke article likhta hai → AI Article editor me khulta hai
     app.addMenuLink({
       to: 'ai-writer',
-      icon: Feather,
+      icon: Pencil,
       intlLabel: { id: 'ai-writer.menu', defaultMessage: 'AI Writer' },
       Component: () => import('./pages/AiWriter'),
+      permissions: [],
+    });
+
+    // Celebrity profiles: name → verified research → draft celebrities-profile entry
+    app.addMenuLink({
+      to: 'celebrity-writer',
+      icon: User,
+      intlLabel: { id: 'celebrity-writer.menu', defaultMessage: 'Celebrity Profiles' },
+      Component: () => import('./pages/CelebrityWriter'),
+      permissions: [],
+    });
+
+    // Movie automation: title / IMDb ID / TMDB ID → verified data → Movie draft
+    app.addMenuLink({
+      to: 'movie-writer',
+      icon: Play,
+      intlLabel: { id: 'movie-writer.menu', defaultMessage: 'Movie Automation' },
+      Component: () => import('./pages/MovieWriter'),
+      permissions: [],
+    });
+
+    // Movie awards: pick movies → verified awards/nominations → saved on the Movie draft
+    app.addMenuLink({
+      to: 'movie-awards',
+      icon: Crown,
+      intlLabel: { id: 'movie-awards.menu', defaultMessage: 'Movie Awards' },
+      Component: () => import('./pages/MovieAwards'),
       permissions: [],
     });
   },

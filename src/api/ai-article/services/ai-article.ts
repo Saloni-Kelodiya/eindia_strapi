@@ -1,4 +1,5 @@
 import { factories } from '@strapi/strapi';
+import { findOrCreateNamed } from '../../../utils/find-or-create';
 import fs from 'fs/promises';
 import http from 'http';
 import https from 'https';
@@ -6,6 +7,7 @@ import os from 'os';
 import path from 'path';
 import { markdownToBlocks } from '../utils/markdown-to-blocks';
 import { blocksToMarkdown } from '../utils/blocks-to-markdown';
+import { addBodyImages, officialHandles } from '../utils/article-media';
 
 const UID = 'api::ai-article.ai-article';
 const ARTICLE = 'api::article.article';
@@ -229,9 +231,15 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
         authorName = author?.name ?? null;
       }
 
+      // verified social accounts of celebrity profiles named in the keyword -> official embed in the body
+      const official_handles = await officialHandles(strapi, `${input.keyword} ${input.h1 || ''}`).catch((e: any) => {
+        strapi.log.warn(`[ai-writer] official handles lookup failed: ${e?.message || e}`);
+        return [];
+      });
+
       const result: AiWriterArticle = await postJson(
         webhookUrl,
-        { ...input, author_name: authorName, ...(await this.learningPayload(input)) },
+        { ...input, author_name: authorName, official_handles, ...(await this.learningPayload(input)) },
         secret ? { 'x-ai-writer-secret': secret } : {}
       );
 
@@ -287,6 +295,15 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
         generation_error: null,
       };
 
+      // up to 2 images in 16:9, only visuals of THIS news (official YouTube video thumbnails) - never fails the article
+      try {
+        const media = await addBodyImages(strapi, data.content, { images: (result as any).news_images || [], slug: data.slug });
+        data.content = media.blocks;
+        if (media.notes.length) data.editor_notes = [data.editor_notes, ...media.notes].filter(Boolean).join('\n');
+      } catch (e: any) {
+        strapi.log.warn(`[ai-writer] body images skipped: ${e?.message || e}`);
+      }
+
       await strapi.documents(UID).update({ documentId, data });
 
       // Article collection me draft (Content Manager me edit + publish)
@@ -325,37 +342,27 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
     return row as { documentId: string; name: string } | null;
   },
 
+  /** The Article type has its own FAQ field (web-series.faqs): FAQs go there, not into the body. */
+  articleHasFaqs() {
+    return Boolean((strapi as any).contentTypes?.['api::article.article']?.attributes?.faqs);
+  },
+
+  articleFaqs(doc: any) {
+    return (doc.faqs || [])
+      .filter((faq: any) => faq?.question && faq?.answer)
+      .map((faq: any) => ({ question: String(faq.question).trim().slice(0, 255), answer: String(faq.answer).trim() }));
+  },
+
   articleBody(doc: any) {
     let body = blocksToMarkdown(doc.content || []);
-    const faqs = (doc.faqs || []).filter((faq: any) => faq?.question && faq?.answer);
+    // Only for an Article schema without the faqs field: then the FAQs are kept at the end of the body.
+    const faqs = this.articleHasFaqs() ? [] : (doc.faqs || []).filter((faq: any) => faq?.question && faq?.answer);
     if (faqs.length) {
       const heading = doc.language === 'hi' ? 'अक्सर पूछे जाने वाले सवाल' : 'Frequently Asked Questions';
       body += `\n\n## ${heading}\n\n` + faqs.map((faq: any) => `### ${faq.question.trim()}\n\n${faq.answer.trim()}`).join('\n\n');
     }
-    // Top 5 sources the facts came from (strongest first, as saved by the AI writer)
-    const seen = new Set<string>();
-    const sources = (doc.sources || [])
-      .map((src: any) => ({ url: String(src?.url || '').split('#')[0].trim(), title: String(src?.title || '').trim() }))
-      .filter((src: any) => /^https?:\/\//.test(src.url) && !seen.has(src.url) && seen.add(src.url))
-      .slice(0, 5);
-    if (sources.length) {
-      const heading = doc.language === 'hi' ? 'स्रोत' : 'Sources';
-      body +=
-        `\n\n## ${heading}\n\n` +
-        sources
-          .map((src: any, i: number) => {
-            const outlet = (() => {
-              try {
-                return new URL(src.url).hostname.replace(/^www\./, '');
-              } catch {
-                return '';
-              }
-            })();
-            const title = (src.title && src.title !== src.url ? src.title : outlet).replace(/[\[\]]/g, '').slice(0, 110);
-            return `${i + 1}. [${title}](${src.url})${outlet && title !== outlet ? ` – ${outlet}` : ''}`;
-          })
-          .join('\n');
-    }
+    // No "Sources" section in the Article body (Dec 2026, editors' decision): no links to other websites.
+    // The sources stay on the AI Article (sources component) for editors to check.
     return body.trim();
   },
 
@@ -403,13 +410,12 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
 
     const tagIds: string[] = [];
     for (const name of splitList(doc.tags)) {
-      let tag = await this.findByName('api::tag.tag', name);
-      if (!tag) {
-        tag = (await strapi.documents('api::tag.tag').create({
-          data: { name, slug: await this.uniqueSlugFor('api::tag.tag', name) } as any,
-        })) as any;
-      }
-      if (tag && !tagIds.includes(tag.documentId)) tagIds.push(tag.documentId);
+      // safe when another draft creates the same new tag at the same moment ("name must be unique")
+      const tagId = await findOrCreateNamed(strapi, 'api::tag.tag', name, async () => ({
+        slug: await this.uniqueSlugFor('api::tag.tag', name),
+      }));
+      if (!tagId) warnings.push(`Tag "${name}" could not be added (a tag with almost the same name exists) - add it in the Article`);
+      else if (!tagIds.includes(tagId)) tagIds.push(tagId);
     }
     const genreIds: string[] = [];
     for (const name of splitList(doc.genres)) {
@@ -447,6 +453,7 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
         .map((platform: string) => ({ platform })),
       trending: Boolean(doc.trending),
     };
+    if (this.articleHasFaqs()) data.faqs = this.articleFaqs(doc);   // FAQ component field, not the body
     if (authorId) data.Authors = authorId;
     return { data, warnings };
   },

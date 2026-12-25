@@ -21,15 +21,24 @@
   Strapi. H1, SEO title, meta description, slug and keywords go in their own fields.
   The article body is Markdown WITHOUT the H1 and WITHOUT FAQ / sources sections - FAQs
   are a separate field and are added under "## Frequently Asked Questions" when the
-  Article is created. The app then adds "## Sources" at the very end with the 5 strongest
-  sources actually used (linked titles), so the writer must NOT write a sources section. The FACT-CHECK
+  Article is created. No sources section is added to the Article body (the sources are kept on
+  the AI Article for editors), and the writer must NOT write a sources section. The FACT-CHECK
   SUMMARY, editorial audit, search intent and Last Verified go into the editor notes and
   the run report (sections 42-43), never into the article.
 - Section 21 (mandatory structure), section 22 (strict paragraph rules) and section 23
   (heading hierarchy) are COMPULSORY and checked in code (see the list below).
-- Links (sections 20 and 30): the writer may link a claim to the exact source page it was
-  researched from, using ONLY the source URLs the app supplies; any other link is removed
-  automatically. Internal links (section 29) are skipped: no internal-link data is supplied.
+- Links, images and embeds (sections 20, 29, 30, 31) - EDITORS' DECISION, Dec 2026: the AI body has NO links at all
+  (no source links, no internal links, no URLs), NO images, NO tweet / video embeds and NO "Also Read" lines. Our
+  editors add internal links, images and embeds by hand. Anything of that kind is removed automatically.
+  Attribution is plain text ("according to Bollywood Hungama"), never a link.
+- House style (Dec 2026, from editor-written reference articles): the introduction opens with the news in **bold** and
+  ends with one lead-in line ("Here's everything you need to know about ..."); every H2 has its own angle - newsy
+  statements mixed with the questions people search ("Who Is Directing Road House 2?", "Road House 2 Release Date: When
+  and Where to Watch?"); the name / title may appear in headings, but the rest of each heading never repeats; no
+  generic headings ("Overview", "Quick Overview", "Background"); the key-details table sits inside the section where it
+  fits; the last section is a short wrap-up with a fitting heading ("Final Verdict", "What's Next for X?", "Conclusion");
+  1-2 key facts per section in **bold**; Google's related searches / "People also ask" are used where facts answer them;
+  every sentence in original wording (copying 9+ words from a source is detected and rewritten).
 - Images (31) and schema (32): the featured image is made with the "AI featured image"
   button; FAQ schema is generated automatically from the FAQs. No schema code in the body.
 - Tables are allowed (e.g. Quick Overview). Strapi shows each table row as a bullet.

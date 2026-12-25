@@ -185,6 +185,8 @@ export interface MovieElementsAward extends Struct.ComponentSchema {
     category: Schema.Attribute.String;
     iconType: Schema.Attribute.Enumeration<['gold', 'silver']>;
     name: Schema.Attribute.String;
+    sourceName: Schema.Attribute.String;
+    sourceUrl: Schema.Attribute.String;
     title: Schema.Attribute.String;
     year: Schema.Attribute.BigInteger;
   };
