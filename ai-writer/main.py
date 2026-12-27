@@ -2707,7 +2707,8 @@ def save_report(report: dict) -> None:
 
 # Code version = hash of the files that shape the writing. Strapi compares it with the files on disk and
 # replaces an old writer that is still running (so a code / rules update always takes effect).
-CODE_FILES = ["main.py", "rules.md", "brand.md", "celebrity.py", "movie_awards.py", "movie.py"]
+# Every module (tests aside) + the rule files, sorted - src/ai-writer-process.ts builds the SAME list.
+CODE_FILES = sorted(p.name for p in Path(__file__).parent.glob("*.py") if not p.name.startswith("test_")) + ["rules.md", "brand.md"]
 
 
 def code_version() -> str:

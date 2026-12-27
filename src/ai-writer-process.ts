@@ -34,12 +34,22 @@ const killTree = (proc: ChildProcess | null) => {
   proc.kill('SIGTERM');
 };
 
-// Same hash as code_version() in main.py: when it differs, the running writer is old code
-const CODE_FILES = ['main.py', 'rules.md', 'brand.md'];
+// Same files and hash as code_version() in main.py (every .py module except tests, sorted, then rules.md and
+// brand.md): when it differs, the running writer is old code. Was main.py / rules.md / brand.md only, so the two
+// hashes never matched and changes to social_embed.py, movie.py, celebrity.py... were not picked up.
+const codeFiles = (dir: string) => {
+  let py: string[] = [];
+  try {
+    py = fs.readdirSync(dir).filter((f) => f.endsWith('.py') && !f.startsWith('test_')).sort();
+  } catch {
+    /* folder missing: empty list */
+  }
+  return [...py, 'rules.md', 'brand.md'];
+};
 const codeVersion = (dir: string) =>
   crypto
     .createHash('md5')
-    .update(Buffer.concat(CODE_FILES.map((f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f)) : Buffer.alloc(0)))))
+    .update(Buffer.concat(codeFiles(dir).map((f) => (fs.existsSync(path.join(dir, f)) ? fs.readFileSync(path.join(dir, f)) : Buffer.alloc(0)))))
     .digest('hex');
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -304,6 +314,7 @@ const recoverPort = async (py: string, dir: string, port: string, log: any) => {
   startChild(py, dir, free, log);
 };
 
+let watched: string[] = [];
 const watchCode = (dir: string, port: string, log: any) => {
   if (watching) return;
   watching = true;
@@ -319,8 +330,9 @@ const watchCode = (dir: string, port: string, log: any) => {
     reloading = true;
     killTree(child);
   };
-  for (const f of CODE_FILES) {
-    fs.watchFile(path.join(dir, f), { interval: 3000 }, () => {
+  watched = codeFiles(dir).map((f) => path.join(dir, f));
+  for (const file of watched) {
+    fs.watchFile(file, { interval: 3000 }, () => {
       if (timer) clearTimeout(timer);
       timer = setTimeout(check, 3000);
     });
@@ -386,7 +398,7 @@ export const startAiWriter = async (strapi: any) => {
 export const stopAiWriter = () => {
   stopping = true;
   watching = false;
-  for (const f of CODE_FILES) fs.unwatchFile(path.join(process.env.AI_WRITER_DIR || path.join(process.cwd(), 'ai-writer'), f));
+  for (const file of watched) fs.unwatchFile(file);
   killTree(child);
 };
 
