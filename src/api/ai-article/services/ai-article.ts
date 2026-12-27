@@ -10,6 +10,22 @@ import { blocksToMarkdown } from '../utils/blocks-to-markdown';
 import { addBodyImages, officialHandles } from '../utils/article-media';
 
 const UID = 'api::ai-article.ai-article';
+
+/** Markdown / HTML -> plain text (same rules as plain_text() in ai-writer/main.py). Paragraph breaks are kept. */
+export const plainText = (value: unknown) =>
+  String(value ?? '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/<\/?[a-zA-Z][^>]*>/g, '')
+    .replace(/(\*\*|__)([\s\S]+?)\1/g, '$2')
+    .replace(/(^|[^\w*])\*(?!\s)([^*\n]+?)\*(?![\w*])/g, '$1$2')
+    .replace(/(^|[^\w_])_(?!\s)([^_\n]+?)_(?![\w_])/g, '$1$2')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/^[ \t]{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/gm, '')
+    .replace(/\*\*|__/g, '')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n\s*\n+/g, '\n\n')
+    .trim();
 const ARTICLE = 'api::article.article';
 const sharp = require('sharp');
 
@@ -348,9 +364,11 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
   },
 
   articleFaqs(doc: any) {
+    // plain text only in the FAQ field: no **bold**, *italic*, headings, list markers, links or HTML (editors' rule)
     return (doc.faqs || [])
       .filter((faq: any) => faq?.question && faq?.answer)
-      .map((faq: any) => ({ question: String(faq.question).trim().slice(0, 255), answer: String(faq.answer).trim() }));
+      .map((faq: any) => ({ question: plainText(faq.question).slice(0, 255), answer: plainText(faq.answer) }))
+      .filter((faq: any) => faq.question && faq.answer);
   },
 
   articleBody(doc: any) {

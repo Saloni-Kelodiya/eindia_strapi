@@ -20,17 +20,20 @@
 - Output mapping (replaces section 45 "Final output format"): the app returns JSON to
   Strapi. H1, SEO title, meta description, slug and keywords go in their own fields.
   The article body is Markdown WITHOUT the H1 and WITHOUT FAQ / sources sections - FAQs
-  are a separate field and are added under "## Frequently Asked Questions" when the
-  Article is created. No sources section is added to the Article body (the sources are kept on
-  the AI Article for editors), and the writer must NOT write a sources section. The FACT-CHECK
+  are a separate field and are saved in the Article's own FAQ field (never in the body).
+  No sources section is added to the Article body (the sources are kept on the AI Article
+  for editors), and the writer must NOT write a sources section. The FACT-CHECK
   SUMMARY, editorial audit, search intent and Last Verified go into the editor notes and
   the run report (sections 42-43), never into the article.
 - Section 21 (mandatory structure), section 22 (strict paragraph rules) and section 23
   (heading hierarchy) are COMPULSORY and checked in code (see the list below).
-- Links, images and embeds (sections 20, 29, 30, 31) - EDITORS' DECISION, Dec 2026: the AI body has NO links at all
-  (no source links, no internal links, no URLs), NO images, NO tweet / video embeds and NO "Also Read" lines. Our
-  editors add internal links, images and embeds by hand. Anything of that kind is removed automatically.
+- Links, images and embeds (sections 20, 29, 30, 31) - EDITORS' DECISION, Dec 2026: the WRITER puts NO links at all
+  (no source links, no internal links, no URLs), NO images, NO tweet / video embeds and NO "Also Read" lines in the
+  body; anything of that kind it writes is removed automatically. Editors add internal links by hand.
   Attribution is plain text ("according to Bollywood Hungama"), never a link.
+  After writing, the SYSTEM (not the writer) may add: one embed from an OFFICIAL Instagram / X / YouTube account about
+  THIS news, and up to 2 images in 16:9 that belong to THIS news (thumbnails of official YouTube videos about it).
+  General photos of a person and news-site photos are never used (copyright).
 - House style (Dec 2026, from editor-written reference articles): the introduction opens with the news in **bold** and
   ends with one lead-in line ("Here's everything you need to know about ..."); every H2 has its own angle - newsy
   statements mixed with the questions people search ("Who Is Directing Road House 2?", "Road House 2 Release Date: When

@@ -1512,7 +1512,7 @@ Return ONLY valid JSON:
   "keywords": ["primary keyword", "5-10 related terms actually used"],
   "search_intent": "the intent you wrote for",
   "content_markdown": "the full article body in markdown",
-  "faqs": [{"question": "genuinely useful question", "answer": "direct 2-4 sentence answer from the fact sheet"}],
+  "faqs": [{"question": "genuinely useful question", "answer": "direct 2-4 sentence answer from the fact sheet"}],  (PLAIN TEXT only - no **bold**, *italic*, headings, lists or links in questions and answers)
   "editor_notes": "1-3 short sentences on anything thin or needing a human check, or empty string"
 }
 Use 4-6 genuinely useful FAQs when appropriate (rule 25)."""
@@ -2254,6 +2254,23 @@ def money_in_crore(text: str) -> str:
     return INDIAN_GROUPED.sub(grouped, MONEY_FULL.sub(full, text or ""))
 
 
+def plain_text(text: str) -> str:
+    """FAQ question / answer go into the Article's FAQ field as PLAIN text: no **bold**, *italic*, `code`, headings,
+    list markers, links or HTML (editors' rule, Dec 2026). Paragraph breaks are kept."""
+    t = str(text or "")
+    t = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", t)                       # images
+    t = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", t)                    # links -> anchor text
+    t = re.sub(r"</?[a-zA-Z][^>]*>", "", t)                           # HTML tags
+    t = re.sub(r"(\*\*|__)(.+?)\1", r"\2", t, flags=re.S)              # **bold** / __bold__
+    t = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"\1", t)    # *italic*
+    t = re.sub(r"(?<![\w_])_(?!\s)(.+?)(?<!\s)_(?![\w_])", r"\1", t)      # _italic_
+    t = re.sub(r"`([^`]*)`", r"\1", t)                                # `code`
+    t = re.sub(r"(?m)^[ \t]{0,3}(#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)", "", t)  # headings, quotes, list markers
+    t = t.replace("**", "").replace("__", "")
+    t = re.sub(r"[ \t]+", " ", t)
+    return re.sub(r"\n\s*\n+", "\n\n", t).strip()
+
+
 def clean_style(article: dict, allowed_urls: set | None = None, list_count: int | None = None) -> None:
     """Safe automatic fixes: status tags out of headings/tables, long paragraphs split at sentence
     boundaries (rule 22.2), links that were not researched removed (rules 20/30), max 6 FAQs."""
@@ -2289,8 +2306,8 @@ def clean_style(article: dict, allowed_urls: set | None = None, list_count: int 
         if article.get(key):
             article[key] = money_in_crore(article[key])
     for f in article["faqs"]:
-        f["question"] = money_in_crore(str(f.get("question", "")))
-        f["answer"] = money_in_crore(f["answer"])
+        f["question"] = plain_text(money_in_crore(str(f.get("question", ""))))
+        f["answer"] = plain_text(money_in_crore(f["answer"]))
     if list_count:
         align_count(article, list_count)
 
@@ -2707,7 +2724,8 @@ def save_report(report: dict) -> None:
 
 # Code version = hash of the files that shape the writing. Strapi compares it with the files on disk and
 # replaces an old writer that is still running (so a code / rules update always takes effect).
-CODE_FILES = ["main.py", "rules.md", "brand.md", "celebrity.py", "movie_awards.py", "movie.py"]
+# Every module (tests aside) + the rule files, sorted - src/ai-writer-process.ts builds the SAME list.
+CODE_FILES = sorted(p.name for p in Path(__file__).parent.glob("*.py") if not p.name.startswith("test_")) + ["rules.md", "brand.md"]
 
 
 def code_version() -> str:
