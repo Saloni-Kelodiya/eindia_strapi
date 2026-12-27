@@ -31,8 +31,8 @@
   (no source links, no internal links, no URLs), NO images, NO tweet / video embeds and NO "Also Read" lines in the
   body; anything of that kind it writes is removed automatically. Editors add internal links by hand.
   Attribution is plain text ("according to Bollywood Hungama"), never a link.
-  After writing, the SYSTEM (not the writer) may add: one embed from an OFFICIAL Instagram / X / YouTube account about
-  THIS news, and up to 2 images in 16:9 that belong to THIS news (thumbnails of official YouTube videos about it).
+  After writing, the SYSTEM (not the writer) may add: one Instagram / X / YouTube embed about THIS news - from an
+  OFFICIAL account first, else from the most popular paparazzi / fan page post (enough likes / views / followers), and up to 2 images in 16:9 that belong to THIS news (thumbnails of official YouTube videos about it).
   General photos of a person and news-site photos are never used (copyright).
 - House style (Dec 2026, from editor-written reference articles): the introduction opens with the news in **bold** and
   ends with one lead-in line ("Here's everything you need to know about ..."); every H2 has its own angle - newsy

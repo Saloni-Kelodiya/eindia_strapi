@@ -11,7 +11,10 @@ Rules (Dec 2026, editor's choice):
 - the post text must match the topic words (names removed) and, for news, the post must be recent (max_age_days);
 - IMAGES: only visuals of THIS news - the 16:9 thumbnail of an official YouTube video about it (never a general
   photo of the person, never a news-site photo);
-- no official post found -> no embed (the article is still written).
+- no official post -> a POPULAR page's post (paparazzi / fan pages allowed, editors' choice Dec 27): it must show
+  enough likes / views / followers in Google's result (POPULAR_MIN_LIKES / _VIEWS / _FOLLOWERS), match the topic and
+  be recent; the most popular one wins. Nothing popular enough -> no embed (the article is still written).
+  Images stay official-only (a thumbnail copied as an image is not an embed).
 
 The block travels to Strapi as a fenced ```embed code block; Strapi keeps it as a code block with
 language 'embed' and writes it into Article.body as raw HTML.
@@ -19,6 +22,8 @@ language 'embed' and writes it into Article.body as raw HTML.
 from __future__ import annotations
 
 import html as htmllib
+import json
+import os
 import re
 from datetime import date, timedelta
 from typing import Awaitable, Callable
@@ -388,6 +393,93 @@ async def news_images(client: httpx.AsyncClient, responses: list, handles: Handl
     return out
 
 
+# ---- popular pages (paparazzi / fan pages) when no official post exists ----
+POPULAR_EMBEDS = os.getenv("POPULAR_EMBEDS", "true").lower() != "false"
+MIN_LIKES = int(os.getenv("POPULAR_MIN_LIKES", "1000"))
+MIN_VIEWS = int(os.getenv("POPULAR_MIN_VIEWS", "20000"))
+MIN_FOLLOWERS = int(os.getenv("POPULAR_MIN_FOLLOWERS", "100000"))
+COUNT_RX = re.compile(r"(\d+(?:[.,]\d+)?)\s*(k|m|b|lakh|lac|crore|million|billion)?\+?\s*"
+                      r"(likes?|followers?|views?|subscribers?|reactions?)\b", re.I)
+MULT = {"k": 1e3, "m": 1e6, "million": 1e6, "b": 1e9, "billion": 1e9, "lakh": 1e5, "lac": 1e5, "crore": 1e7}
+
+
+def popularity(item: dict) -> dict:
+    """Likes / views / followers shown in Google's result ("25K likes, 300 comments - viralbhayani on ...",
+    "Instagram · 12M+ followers", "1.2M views"). Unknown = 0."""
+    parts = []
+    for k in ("displayed_link", "source", "snippet", "title", "extensions", "rich_snippet", "about_this_result"):
+        v = item.get(k)
+        parts.append(v if isinstance(v, str) else json.dumps(v, ensure_ascii=False) if v else "")
+    out = {"likes": 0, "views": 0, "followers": 0}
+    if isinstance(item.get("views"), (int, float)):
+        out["views"] = int(item["views"])
+    for m in COUNT_RX.finditer(" ".join(parts)):
+        n = float(m.group(1).replace(",", "")) * MULT.get((m.group(2) or "").lower(), 1)
+        kind = m.group(3).lower()
+        key = "likes" if kind.startswith(("like", "reaction")) else "views" if kind.startswith("view") else "followers"
+        out[key] = max(out[key], int(n))
+    return out
+
+
+def popular_enough(pop: dict) -> bool:
+    return pop["likes"] >= MIN_LIKES or pop["views"] >= MIN_VIEWS or pop["followers"] >= MIN_FOLLOWERS
+
+
+def _pop_text(pop: dict) -> str:
+    def fmt(n):
+        return f"{n / 1e6:.1f}M".replace(".0M", "M") if n >= 1e6 else f"{n / 1e3:.0f}K" if n >= 1e3 else str(n)
+    return ", ".join(f"{fmt(v)} {k}" for k, v in pop.items() if v) or "popularity unknown"
+
+
+def popular_posts(responses: list, topic: str) -> list:
+    """Any account's Instagram / X / YouTube post in the Google results that is popular enough, most popular first."""
+    out, seen = [], set()
+    for res in responses:
+        for item in _items(res):
+            raw = str(item.get("link") or item.get("url") or "")
+            for platform in PLATFORMS:
+                url = raw if platform == "YouTube" else raw.split("?")[0]
+                m = POST_RX[platform].match(url)
+                if not m:
+                    continue
+                key = m.group(POST_RX[platform].groups)
+                pop = popularity(item)
+                if key in seen or not popular_enough(pop):
+                    continue
+                seen.add(key)
+                text = f"{item.get('title') or ''} {item.get('snippet') or ''}"
+                out.append({"platform": platform, "url": url, "id": key, "handle": post_author(platform, url, item),
+                            "date": str(item.get("date") or ""), "text": text.strip(), "pop": pop,
+                            "rank": pop["likes"] * 20 + pop["views"] + pop["followers"] // 100})
+    return sorted(out, key=lambda p: -p["rank"])
+
+
+async def choose_popular(client: httpx.AsyncClient, responses: list, topic: str, max_age_days: int | None) -> dict | None:
+    for post in popular_posts(responses, topic):
+        if too_old([post["date"], post["text"]], max_age_days):
+            continue
+        why = f"popular page, not an official account ({_pop_text(post['pop'])})"
+        if post["platform"] == "Instagram":
+            if relevant(topic, post["text"]):
+                return {**post, "handle": post["handle"] or "unknown", "why": why, "html": instagram_html(post["url"])}
+            continue
+        data = await oembed(client, post["platform"], post["url"])
+        if not data:
+            continue          # deleted / private / not embeddable
+        if post["platform"] == "Twitter":
+            text = htmllib.unescape(re.sub(r"<[^>]+>", " ", str(data.get("html") or ""))).strip()
+            if not data.get("html") or not relevant(topic, post["text"] + " " + text) or too_old([text], max_age_days):
+                continue
+            return {**post, "handle": _handle("Twitter", str(data.get("author_url") or "")) or post["handle"] or "unknown",
+                    "why": why, "text": text, "html": x_html(data["html"])}
+        title = str(data.get("title") or "")
+        if not relevant(topic, post["text"] + " " + title):
+            continue
+        return {**post, "handle": _handle("YouTube", str(data.get("author_url") or "")) or str(data.get("author_name") or "unknown"),
+                "why": why, "text": title, "html": youtube_html(post["id"], title)}
+    return None
+
+
 async def add_official_embed(client: httpx.AsyncClient, article: dict, responses: list, keyword: str,
                              tags: list, search: SearchFn | None, tmdb_key: str,
                              known: list | None = None, max_age_days: int | None = None) -> tuple:
@@ -404,22 +496,38 @@ async def add_official_embed(client: httpx.AsyncClient, article: dict, responses
         responses.append(extra)
         names.append(str(_kg(extra).get("title") or ""))
         handles = merge_handles(handles, knowledge_panel_handles([extra]))
-    if not any(handles.values()):
-        return None, "no official account found (not in the EntertainIndia profiles, Google knowledge panel or TMDB)", []
     topic = topic_words(keyword, article.get("h1") or "", names)
     if not topic:
         return None, "the keyword has no topic words besides the names", []
-    chosen = await choose_embed(client, responses, handles, topic, max_age_days)
-    if not chosen and search:
-        for q in post_queries(handles, topic):
-            extra = await search({"q": q, "_purpose": "official social post"})
-            responses.append(extra)
-            chosen = await choose_embed(client, [extra], handles, topic, max_age_days)
-            if chosen:
-                break
-    images = await news_images(client, responses, handles, topic, max_age_days, {chosen["id"]} if chosen else set())
     found = ", ".join(f"{p} {h if h.startswith('@') else '@' + h}" for p in PLATFORMS for h in handles.get(p, {}))
+    chosen = None
+    if any(handles.values()):
+        chosen = await choose_embed(client, responses, handles, topic, max_age_days)
+        if not chosen and search:
+            for q in post_queries(handles, topic):
+                extra = await search({"q": q, "_purpose": "official social post"})
+                responses.append(extra)
+                chosen = await choose_embed(client, [extra], handles, topic, max_age_days)
+                if chosen:
+                    break
+    images = await news_images(client, responses, handles, topic, max_age_days, {chosen["id"]} if chosen else set()) \
+        if any(handles.values()) else []
+    why_official = (f"official accounts {found}: no recent post about this news" if found
+                    else "no official account found (EntertainIndia profiles, Google knowledge panel, TMDB)")
+    if not chosen and POPULAR_EMBEDS:
+        # no official post: the most popular paparazzi / fan page post about this news
+        chosen = await choose_popular(client, responses, topic, max_age_days)
+        if not chosen and search:
+            for q in (f"{keyword} instagram", f"{keyword} video"):
+                extra = await search({"q": q, "_purpose": "popular social post"})
+                responses.append(extra)
+                chosen = await choose_popular(client, [extra], topic, max_age_days)
+                if chosen:
+                    break
+        if not chosen:
+            return None, (f"{why_official}; no popular post (>= {MIN_LIKES} likes / {MIN_VIEWS} views / "
+                          f"{MIN_FOLLOWERS} followers) about this news either"), images
     if not chosen:
-        return None, f"official accounts {found}: no recent post about this news in the Google results", images
+        return None, why_official, images
     article["content_markdown"] = insert_embed(article.get("content_markdown") or "", chosen["html"], chosen["text"])
-    return {k: chosen[k] for k in ("platform", "url", "handle", "why")}, f"official accounts {found}", images
+    return {k: chosen[k] for k in ("platform", "url", "handle", "why")}, why_official if "popular" in chosen["why"] else f"official accounts {found}", images

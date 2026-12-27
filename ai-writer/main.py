@@ -3197,8 +3197,9 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         report["social_embed"] = {"embed": embed, "why": why_embed}
         report["news_images"] = photos
         if embed:
-            notes.append(f"EMBED: {embed['platform']} post by {embed['handle'] if embed['handle'].startswith('@') else '@' + embed['handle']} "
-                         f"(official, per {embed['why']}): {embed['url']} - check that it fits before publishing.")
+            who = embed['handle'] if str(embed['handle']).startswith('@') else '@' + str(embed['handle'])
+            kind = embed['why'] if "popular" in embed['why'] else f"official, per {embed['why']}"
+            notes.append(f"EMBED: {embed['platform']} post by {who} ({kind}): {embed['url']} - check that it fits before publishing.")
         else:
             notes.append(f"EMBED: none - {why_embed}.")
         if inp.get("_short_note"):
