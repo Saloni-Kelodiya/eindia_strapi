@@ -177,4 +177,58 @@ from datetime import date
 assert se.age_days("3 days ago") == 3 and se.age_days("Dec 20, 2026", date(2026, 12, 24)) == 4
 assert se.age_days("20 December 2026", date(2026, 12, 24)) == 4 and se.age_days("no date") is None
 
+
+# 12. no official post -> the most popular paparazzi / fan page post about THIS news
+PAP = {"title": "Viral Bhayani on Instagram: Aaradhya Bachchan annual day dance",
+       "link": "https://www.instagram.com/reel/PaP12345xy/", "displayed_link": "Instagram · viralbhayani",
+       "snippet": "25K likes, 310 comments - viralbhayani on December 26, 2026: Aaradhya Bachchan dances at the DAIS annual day"}
+FANLOW = {"title": "fan page: Aaradhya annual day dance", "link": "https://www.instagram.com/p/LoWfan1234/",
+          "displayed_link": "Instagram · aaradhya_fc", "snippet": "120 likes - aaradhya_fc: annual day dance"}
+FANMID = {"title": "Aaradhya annual day dance", "link": "https://www.instagram.com/p/MiDfan1234/",
+          "displayed_link": "Instagram · bolly_fc", "snippet": "3.2K likes - bolly_fc: Aaradhya annual day dance"}
+OFFTOPIC = {**PAP, "title": "Viral Bhayani on Instagram: Aaradhya Bachchan airport look", "link": "https://www.instagram.com/reel/OfF12345xy/", "snippet": "90K likes - viralbhayani: airport look"}
+kw = "Aaradhya Bachchan school annual day dance"
+got, body = asyncio.run(run([{"organic_results": [FANLOW, OFFTOPIC, FANMID, PAP]}], tags=["Aaradhya Bachchan"], kw=kw))
+assert got and got["handle"] == "viralbhayani" and "popular page" in got["why"] and "25K likes" in got["why"], (got, LAST)
+assert "PaP12345xy" in body and "OfF12345xy" not in body
+assert "no official account found" in LAST["why"], LAST
+assert se.popularity(FANMID)["likes"] == 3200 and not se.popular_enough(se.popularity(FANLOW))
+
+# 13. official post still wins over a more popular fan post
+got, _ = asyncio.run(run([KG, {"organic_results": [{**PAP, "snippet": "900K likes - unexpected message reveal"}, OFFICIAL]}]))
+assert got and got["handle"] == "maisamayhoon" and got["why"] == "Google knowledge panel", got
+
+# 14. nothing popular enough -> one "<keyword> instagram" search, then nothing
+calls.clear()
+
+
+async def pop_search(q):
+    calls.append(q["q"])
+    return {"organic_results": [FANLOW]}
+
+got, body = asyncio.run(run([{"organic_results": [FANLOW]}], search=pop_search, kw=kw))
+assert got is None and body == BODY and calls[-2:] == [f"{kw} instagram", f"{kw} video"], calls
+assert "no popular post" in LAST["why"]
+
+# 15. popular YouTube video (views) checked through oEmbed
+PV = {"title": "Aaradhya Bachchan annual day dance full video", "link": "https://www.youtube.com/watch?v=popvideo123",
+      "snippet": "1.2M views · Dec 26, 2026 · annual day dance"}
+
+
+def yt_any(req):
+    if req.url.path == "/oembed":
+        return httpx.Response(200, json={"author_url": "https://www.youtube.com/@BollyPap", "title": "Aaradhya annual day dance", "html": "<iframe>"})
+    return httpx.Response(404)
+
+
+async def run_pop_yt():
+    article = {"content_markdown": BODY}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(yt_any)) as c:
+        g, why, _ = await se.add_official_embed(c, article, [{"organic_results": [PV]}], kw, [], None, "", None, 45)
+    return g, article["content_markdown"]
+
+got, body = asyncio.run(run_pop_yt())
+assert got and got["platform"] == "YouTube" and got["handle"] == "@bollypap" and "1.2M views" in got["why"], got
+assert 'youtube.com/embed/popvideo123' in body
+
 print("ALL SOCIAL EMBED TESTS OK")
