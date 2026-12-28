@@ -354,6 +354,12 @@ def wiki_facts(pages: list[dict], title: str) -> dict:
             got = {**got, "composers": composers or got.get("composers"),
                    "lyricists": split_names(box.get("lyricist")) or got.get("lyricists"),
                    "label": next(iter(split_names(box.get("label"))), "")}
+        elif not got.get("composers"):
+            # Soundtrack page: the album's artist is the composer (only when it is one name, so it is surely this song's).
+            box = next(iter(template_params(pg["wikitext"], "infobox album")), {})
+            artist = split_names(box.get("artist"))
+            if "soundtrack" in box.get("type", "").lower() and len(artist) == 1 and norm(artist[0]) != "variousartists":
+                got = {**got, "composers": artist}
         for k, v in got.items():
             if v and not out.get(k):
                 out[k] = v

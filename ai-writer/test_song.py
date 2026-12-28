@@ -110,6 +110,10 @@ assert s.split_names("[[Pritam]], [[A (singer)|Arijit Singh]] & {{hlist|X One|Y 
 assert s.official_channel("T-Series", []) and s.official_channel("Voice One Official", ["Voice One"]) and not s.official_channel("Fan Zone", ["Voice One"])
 assert s.video_titles("Kesariya Video Song | Brahmastra (Official)")[0] == ("Kesariya", "Brahmastra")
 assert ("Test Song", "Test Film") in s.video_titles("Test Song - Test Film | Voice One")
+OST = "{{Infobox album | type = soundtrack | artist = %s }}{{Track listing | extra_column = Singer(s) | title1 = [[Test Song]] | extra1 = Voice One }}"
+ost = lambda artist: s.wiki_facts([{"kind": "album", "wikitext": OST % artist}], "Test Song")  # noqa: E731
+assert ost("[[Tune Maker]]")["composers"] == ["Tune Maker"] and ost("[[Tune Maker]]")["singers"] == ["Voice One"]
+assert not ost("[[Tune Maker]] and Second Maker").get("composers") and not ost("Various artists").get("composers")
 print("HELPERS OK")
 
 # ---- 1) iTunes + Wikipedia film page with a track listing
