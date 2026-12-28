@@ -68,6 +68,9 @@ def handler(request: httpx.Request) -> httpx.Response:
                   + [{"title": "Test Song - Voice One", "link": "https://open.spotify.com/track/abc?si=1", "snippet": "Test Film"},
                      {"title": "Test Song (Remix)", "link": "https://gaana.com/song/test-song-remix", "snippet": "Test Film"},
                      {"title": "Test Song", "link": "https://www.jiosaavn.com/song/test-song/Zz9", "snippet": "by Nobody Known"}]
+                  + ([{"title": "Test Song - Song Download from Test Film - JioSaavn", "link": "https://www.jiosaavn.com/song/test-song-from-test-film/Ab1?autoplay=enabled", "snippet": ""},
+                      {"title": "Test Song Again", "link": "https://gaana.com/song/test-song-again", "snippet": "Test Film"}]
+                     if "site:jiosaavn.com" in STATE["searches"][-1] else [])
                   + [{"title": "Test Song credits", "link": "https://news.example.com/a", "snippet": ""},
                      {"title": "Unrelated", "link": "https://news.example.com/b", "snippet": ""}]} if STATE["searches"][-1].startswith("Test Song") else {"organic": []})
     if host == "news.example.com":
@@ -125,11 +128,13 @@ assert names(r["singers"]) == ["Voice One", "Voice Two"], r["singers"]          
 assert names(r["artists"]) == ["Tune Maker", "Word Smith"] and r["genres"] == ["Romantic"] and r["category"] == "Bollywood"
 assert r["platforms"] == [{"name": "YouTube", "url": "https://www.youtube.com/watch?v=officialAAA"},
                           {"name": "Spotify", "url": "https://open.spotify.com/track/abc"},
-                          {"name": "Apple Music", "url": "https://music.apple.com/in/1"}], r["platforms"]   # remix / unknown artist skipped
+                          {"name": "Apple Music", "url": "https://music.apple.com/in/1"},
+                          {"name": "Jiosaavn", "url": "https://www.jiosaavn.com/song/test-song-from-test-film/Ab1"}], r["platforms"]   # remix / other song skipped
+assert any(n.startswith("MISSING links: Gaana ") for n in r["notes"])
 assert "maxresdefault" in r["thumbnail_url"]   # label channel, full video
 assert any("other songs have this title" in n and "Old Album" in n for n in r["notes"]), r["notes"]
 assert f["metadescription"].startswith("Test Song") and not seo_meta.check(f["metadescription"], "Test Song", seo_meta.SONG_INTENTS, "en"), f["metadescription"]
-assert r["report"]["searches"] <= s.MAX_SEARCHES and len(STATE["searches"]) == 1     # credits known: only the video search
+assert r["report"]["searches"] <= s.MAX_SEARCHES and len(STATE["searches"]) == 3, STATE["searches"]     # credits known: video, music sites, then Gaana alone
 assert "NEVER quote" in STATE["prompts"][-1]
 print("ITUNES + WIKIPEDIA OK")
 

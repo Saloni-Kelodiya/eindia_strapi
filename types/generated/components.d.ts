@@ -314,6 +314,10 @@ export interface MovieElementsPlatform extends Struct.ComponentSchema {
     name: Schema.Attribute.Enumeration<
       [
         'YouTube',
+        'Spotify',
+        'Apple Music',
+        'Jiosaavn',
+        'Gaana',
         'Netflix',
         'Amazon Prime Video',
         'Disney+',

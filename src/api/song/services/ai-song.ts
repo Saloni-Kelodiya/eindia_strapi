@@ -11,7 +11,7 @@
 // - Lookup records it may find or create (published): music genre (only the writer's default list, when none exist), language.
 // - categories: linked to the EXISTING industry category (Bollywood, Tollywood...) when it is clear, because the site
 //   uses it in the song's address. Never created. Genres are picked from the ones this Strapi already has.
-// - Platform: only names the component's list allows (read at run time, since the live list can differ from the repo).
+// - Platform: YouTube, Spotify, Apple Music, JioSaavn, Gaana. Missing ones are ADDED to a song that already has some.
 // - NEVER touched: trending, author.
 
 import { findCelebrityProfile, inLanguage, slugOf } from '../../../utils/celebrity-lookup';
@@ -87,19 +87,36 @@ const POPULATE = {
 
 const plain = (v: any) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
-/** Platform rows with the names this Strapi's component accepts ("YouTube" here, "youtube" on another copy). */
-const platformRows = (strapi: any, links: { name: string; url: string }[], notes: string[]) => {
+// Which service a link belongs to, whatever the editor typed as its name ("youtube", "Jiosaavan"...).
+const HOSTS: [RegExp, string][] = [
+  [/youtube\.com|youtu\.be/i, 'YouTube'], [/spotify\.com/i, 'Spotify'], [/music\.apple\.com|itunes\.apple\.com/i, 'Apple Music'],
+  [/jiosaavn\.com|saavn\.com/i, 'Jiosaavn'], [/gaana\.com/i, 'Gaana'],
+];
+const serviceOf = (row: any) => plain(HOSTS.find(([rx]) => rx.test(row.url || ''))?.[1] || row.icon || row.name);
+
+/**
+ * The song's platform rows with the found links added. A platform that is already there keeps its link unless
+ * overwrite is on; rows are never removed. Returns null when nothing changes.
+ * `icon` is the text the website shows, so it is always set; `name` only when this Strapi's list has it.
+ */
+const mergePlatforms = (strapi: any, current: any[], links: { name: string; url: string }[], overwrite: boolean) => {
   const component = strapi.contentTypes[UID].attributes.Platform?.component;
   const allowed: string[] | undefined = strapi.components[component]?.attributes?.name?.enum;
-  const rows: { name: string; url: string }[] = [];
-  const skipped: string[] = [];
+  const rows = (current || []).map(({ name, url, icon }: any) => ({ name, url, icon }));
+  let changed = false;
   for (const { name, url } of links) {
-    const known = allowed ? allowed.find((a) => plain(a) === plain(name)) : name;
-    if (known) rows.push({ name: known, url });
-    else skipped.push(`${name} ${url}`);
+    const row = {
+      name: allowed ? allowed.find((a) => plain(a) === plain(name)) ?? null : name,
+      url,
+      icon: name === 'YouTube' ? 'youtube' : name,
+    };
+    const at = rows.findIndex((r) => serviceOf(r) === plain(name));
+    if (at < 0) rows.push(row);
+    else if (isEmpty(rows[at].url) || (overwrite && rows[at].url !== url)) rows[at] = row;
+    else continue;
+    changed = true;
   }
-  if (skipped.length) notes.push(`CHECK links not saved, because the Platform list does not have these names: ${skipped.join(', ')}`);
-  return rows;
+  return changed ? rows : null;
 };
 
 const findExisting = async (strapi: any, r: WriterResult, base: string, lang: string) => {
@@ -157,10 +174,8 @@ export const upsertSong = async (strapi: any, result: WriterResult, opts: { over
     data.slug = await uniqueSlug(strapi, base, slugOf(result.album_en || ''), suffix, existing?.documentId);
   }
 
-  if (want('Platform', result.platforms)) {
-    const rows = platformRows(strapi, result.platforms || [], notes);
-    if (rows.length) set('Platform', rows);
-  }
+  const platforms = mergePlatforms(strapi, existing?.Platform, result.platforms || [], Boolean(opts.overwrite));
+  if (platforms) set('Platform', platforms);
   const category = result.category
     ? await strapi.documents(CATEGORY).findFirst({ filters: { name: { $eqi: result.category } }, fields: ['name'] })
     : null;

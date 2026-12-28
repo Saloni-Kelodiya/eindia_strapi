@@ -8,7 +8,7 @@ Same approach as movie.py, for the Song content type:
      "Track listing" template gives singer, composer, lyricist and length per song.
   3. YouTube: a link the editor typed or one Google returned, checked with YouTube oEmbed. Only a video whose title
      has the song name AND whose channel is a music label / the artist is used.
-  4. At most 2 web searches (Serper/SerpAPI), only when singer, composer, lyricist or the video is still missing.
+  4. At most 4 web searches (Serper/SerpAPI): credits, video, then the Spotify / JioSaavn / Gaana pages still missing.
   5. AI (cheapest OpenAI nano) pass 1 fills ONLY gaps from those sources, and every name must really appear in them;
      pass 2 writes the body and meta description from the collected facts. No lyrics are ever quoted (copyright).
 
@@ -37,7 +37,7 @@ from movie import norm
 log = logging.getLogger("song")
 router = APIRouter()
 
-MAX_SEARCHES = 2
+MAX_SEARCHES = 4                # same limit as celebrity.py: credits, video, then the streaming links still missing
 PAGES_TO_READ = 3
 PAGE_CHARS = 6000
 WIKI_CHARS = 14000
@@ -60,8 +60,10 @@ DEFAULT_GENRES = ("Romantic", "Dance", "Party Hits", "Pop", "Sad", "Hip Hop", "D
 # iTunes genre or song language -> the site's category, which is part of the song page's address (/bollywood/music/...).
 CATEGORY = {"bollywood": "Bollywood", "tollywood": "Tollywood", "telugu": "Tollywood", "bhojpuri": "Bhojiwood", "english": "Hollywood"}
 STREAMING = {"Spotify": re.compile(r"^https?://open\.spotify\.com/(?:intl-\w+/)?track/\w+", re.I),
-             "Jiosaavn": re.compile(r"^https?://(?:www\.)?jiosaavn\.com/song/[^/?#]+/[^/?#]+", re.I),
-             "Gaana": re.compile(r"^https?://(?:www\.)?gaana\.com/song/[^/?#]+", re.I)}
+             "Jiosaavn": re.compile(r"^https?://(?:www\.)?jiosaavn\.com/song/([^/?#]+)/[^/?#]+", re.I),
+             "Gaana": re.compile(r"^https?://(?:www\.)?gaana\.com/song/([^/?#]+)", re.I),
+             "Apple Music": re.compile(r"^https?://music\.apple\.com/[a-z]{2}/(?:song/[^?#]+|album/[^?#]+\?i=\d+)", re.I)}
+SITES = {"Jiosaavn": "jiosaavn.com/song", "Spotify": "open.spotify.com/track", "Gaana": "gaana.com/song"}
 
 SYSTEM = ("You extract music facts for an Indian entertainment site. Use ONLY the sources given in the message. "
           "Never use your own memory. If a value is not written in the sources, leave it empty. Return JSON only.")
@@ -419,20 +421,30 @@ async def pick_video(client: httpx.AsyncClient, hits: list[dict], title: str, pe
     return min(videos, key=rank) if videos else {}
 
 
-def streaming_links(hits: list[dict], title: str, where: str, people: list[str]) -> list[dict]:
-    """Spotify / JioSaavn / Gaana pages of this song from the search results (one each; other versions are skipped)."""
+def is_song_page(platform: str, link: re.Match, hit_title: str, title: str) -> bool:
+    """The result must be this very song, not a longer title or another version ("Kesariya Rang", "Kesariya Remix")."""
+    if VERSION_WORDS.search(hit_title) and not VERSION_WORDS.search(title):
+        return False
+    if platform in ("Jiosaavn", "Gaana"):                 # .../song/kesariya, .../song/ranjha-from-shershaah, .../song/kesariya-42
+        rest = norm(link.group(1)).removeprefix(norm(title))
+        return norm(link.group(1)).startswith(norm(title)) and (not rest or rest.isdigit() or rest.startswith("from"))
+    head = re.split(r"\s[-–—|]\s", hit_title)[0]          # "Kesariya (From "Brahmastra") - song and lyrics by Pritam | Spotify"
+    return norm(clean_title(head)[0]) == norm(title)
+
+
+def streaming_links(hits: list[dict], title: str, where: str, people: list[str]) -> dict[str, str]:
+    """Spotify / JioSaavn / Gaana / Apple Music pages of this song from the search results (one each)."""
     out: dict[str, str] = {}
     keys = [norm(x) for x in [where, *people] if len(norm(x)) > 2]
     for h in hits:
-        text = f"{h.get('title')} {h.get('snippet')}"
-        if norm(title) not in norm(h.get("title")) or VERSION_WORDS.search(str(h.get("title"))) \
-                or keys and not any(k in norm(text) for k in keys):
+        # Same title, other song: the film or one of the artists must be named.
+        if keys and not any(k in norm(f"{h.get('title')} {h.get('snippet')} {h.get('url')}") for k in keys):
             continue
         for name, rx in STREAMING.items():
             m = rx.match(str(h.get("url") or ""))
-            if m:
+            if m and is_song_page(name, m, str(h.get("title") or ""), title):
                 out.setdefault(name, m.group(0))
-    return [{"name": n, "url": u} for n, u in out.items()]
+    return out
 
 
 async def thumbnail_for(client: httpx.AsyncClient, vid: str | None) -> str | None:
@@ -550,7 +562,17 @@ async def write_song(name: str, language: str, instructions: str = "", genres: l
             report["searches"] += 1
             hits += more
             video = video or await pick_video(client, more, f["title"], people())
-        links = streaming_links(hits, f["title"], where, people())
+        links = {"Apple Music": it["url"].split("&uo=")[0]} if it.get("url") else {}
+        links = {**streaming_links(hits, f["title"], where, people()), **links}
+        # One search over the missing music sites together, then one site at a time while searches are left.
+        missing_sites = [n for n in SITES if n not in links]
+        for names in [missing_sites] + [[n] for n in missing_sites if len(missing_sites) > 1]:
+            names = [n for n in names if n not in links]
+            if not names or report["searches"] >= MAX_SEARCHES:
+                continue
+            found = await cel.search(client, _c(f"{f['title']} {where} " + " OR ".join(f"site:{SITES[n]}" for n in names)))
+            report["searches"] += 1
+            links = {**streaming_links(found, f["title"], where, people()), **links}
         # Only pages about this song (title in the search result) are read.
         urls = list(dict.fromkeys(h["url"] for h in hits if h.get("url") and not cel._is_blocked(h["url"])
                                   and "wikipedia.org" not in h["url"]
@@ -639,7 +661,10 @@ async def write_song(name: str, language: str, instructions: str = "", genres: l
                            seo_meta.SONG_INTENTS, language, notes)
     category = next((CATEGORY[k] for k in (str(x).lower() for x in [f.get("store_genre"), *f["languages"][:1]]) if k in CATEGORY), None)
     platforms = [{"name": "YouTube", "url": f"https://www.youtube.com/watch?v={video['id']}"}] if video else []
-    platforms += links + ([{"name": "Apple Music", "url": it["url"].split("&uo=")[0]}] if it.get("url") else [])
+    platforms += [{"name": n, "url": links[n]} for n in ("Spotify", "Apple Music", "Jiosaavn", "Gaana") if n in links]
+    lost = [n for n in ("Spotify", "Apple Music", "Jiosaavn", "Gaana") if n not in links]
+    if lost:
+        notes.append(f"MISSING links: {', '.join(lost)} (this song's page was not found there)")
     report["sources"] += [s["url"] for s in sources]
     report["seconds"] = round(time.monotonic() - started, 1)
     return {
