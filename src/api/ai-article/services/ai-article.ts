@@ -79,6 +79,7 @@ type CmsFields = {
   summary?: string;
   meta_keywords?: string;
   tags?: string[];
+  tag_hindi?: Record<string, string>; // English tag name -> Hindi name (tag.hindi_name)
   genres?: string[];
   release_year?: number | null;
   rating?: number | null;
@@ -310,6 +311,7 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
       related_to: mainCategory === 'article' ? pick(cms.related_to, RELATED_TO) : null,
       summary: cms.summary?.slice(0, 200) || null,
       tags: (cms.tags || []).join(', ') || null,
+      tag_hindi: cms.tag_hindi && Object.keys(cms.tag_hindi).length ? cms.tag_hindi : null,
       genres: (cms.genres || []).join(', ') || null,
       release_year: cms.release_year ?? null,
       rating: cms.rating ?? null,
@@ -492,13 +494,44 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
     if (doc.category && !category) warnings.push(`Category "${doc.category}" not found - choose it in the Article`);
 
     const tagIds: string[] = [];
-    for (const name of splitList(doc.tags)) {
-      // safe when another draft creates the same new tag at the same moment ("name must be unique")
-      const tagId = await findOrCreateNamed(strapi, 'api::tag.tag', name, async () => ({
-        slug: await this.uniqueSlugFor('api::tag.tag', name),
-      }));
-      if (!tagId) warnings.push(`Tag "${name}" could not be added (a tag with almost the same name exists) - add it in the Article`);
-      else if (!tagIds.includes(tagId)) tagIds.push(tagId);
+    // tag.name = English name, tag.hindi_name = Hindi name (same as the movie / celebrity automation)
+    const hindiOf: Record<string, string> = doc.tag_hindi && typeof doc.tag_hindi === 'object' ? doc.tag_hindi : {};
+    const DEVANAGARI = /[\u0900-\u097F]/;
+    for (const raw of splitList(doc.tags)) {
+      let name = raw;
+      let tagId: string | null = null;
+      if (DEVANAGARI.test(name)) {
+        // a Hindi name: use the tag that already has it as hindi_name (or its English name from this article)
+        const english = Object.keys(hindiOf).find((en) => hindiOf[en] === name);
+        const byHindi = await strapi.documents('api::tag.tag').findFirst({ filters: { hindi_name: { $eqi: name } } as any, fields: ['documentId'] as any });
+        if (byHindi) tagId = byHindi.documentId;
+        else if (english) name = english;
+        else {
+          // never create a tag with a Hindi name
+          warnings.push(`Tag "${name}" skipped: no English name found - add the tag in the Article (English name + hindi_name)`);
+          continue;
+        }
+      }
+      const hindi = hindiOf[name] && DEVANAGARI.test(hindiOf[name]) ? hindiOf[name] : null;
+      if (!tagId) {
+        // safe when another draft creates the same new tag at the same moment ("name must be unique")
+        tagId = await findOrCreateNamed(strapi, 'api::tag.tag', name, async () => ({
+          slug: await this.uniqueSlugFor('api::tag.tag', name),
+          ...(hindi ? { hindi_name: hindi } : {}),
+        }));
+      }
+      if (!tagId) {
+        warnings.push(`Tag "${name}" could not be added (a tag with almost the same name exists) - add it in the Article`);
+        continue;
+      }
+      if (hindi) {
+        // an existing tag without a Hindi name gets it now (never overwritten)
+        const tag: any = await strapi.documents('api::tag.tag').findOne({ documentId: tagId, fields: ['hindi_name'] as any });
+        if (tag && !String(tag.hindi_name || '').trim()) {
+          await strapi.documents('api::tag.tag').update({ documentId: tagId, data: { hindi_name: hindi } as any }).catch(() => {});
+        }
+      }
+      if (!tagIds.includes(tagId)) tagIds.push(tagId);
     }
     const genreIds: string[] = [];
     for (const name of splitList(doc.genres)) {
