@@ -2450,8 +2450,10 @@ def allowed_links(sheet: dict, sources: list[dict], lookup: dict | None) -> tupl
     return ("\n".join(rows) or "(none - do not add links)"), urls
 
 
-def style_block(sheet: dict, sources: list[dict], lookup: dict | None) -> str:
-    return STYLE_RULES          # no links in the body any more (editors add internal links by hand)
+def style_block(sheet: dict, sources: list[dict], lookup: dict | None, language: str = "") -> str:
+    # no links in the body any more (editors add internal links by hand); Hindi articles also get the house Hindi style
+    hindi = str(language or "").strip().lower() in {"hindi", "hi", "हिंदी", "हिन्दी"}
+    return STYLE_RULES + ("\n18. " + pair_version.HINDI_STYLE if hindi else "")
 
 
 def top_excerpts(sheet: dict, sources: list[dict]) -> str:
@@ -2477,7 +2479,7 @@ async def write_article(inp: dict, analysis: dict, sheet: dict, sources: list[di
         criteria=dumps(analysis.get("criteria", [])), entities=", ".join(map(str, analysis.get("entities", [])[:40])) or "(none)",
         gaps=dumps(analysis.get("content_gaps", [])[:10]),
         brief=dumps(sheet_for_writer(sheet, lookup)), excerpts=top_excerpts(sheet, sources),
-        style=style_block(sheet, sources, lookup),
+        style=style_block(sheet, sources, lookup, inp["language"]),
         samples=house_samples(inp),
         related=", ".join(inp.get("related_searches") or []) or "(none)",
     )
@@ -2678,7 +2680,7 @@ async def revise_article(inp: dict, article: dict, analysis: dict, sheet: dict, 
                   language=inp["language"], word_count=inp["word_count"], word_min=inp["word_min"], word_max=inp["word_max"], content_type_guide=type_guide(inp),
                   instructions=inp["instructions"] or "(none)",
                   brief=dumps(sheet_for_writer(sheet, lookup)), problems="\n".join(problems) or "(none)",
-                  style=style_block(sheet, [], lookup),
+                  style=style_block(sheet, [], lookup, inp["language"]),
                   article=dumps({k: article.get(k) for k in ("h1", "meta_title", "meta_description", "slug", "keywords",
                                                              "search_intent", "content_markdown", "faqs", "editor_notes")}))
     revised = await ask("rewrite", prompt, models=await writer_models(), temperature=0.4, effort="low", max_tokens=24000,

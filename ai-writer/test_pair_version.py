@@ -92,4 +92,11 @@ assert pv.outlet_mentions("She danced at the annual day.", pv.OUTLETS) == []
 probs = main.style_problems({"keyword": "Aaradhya dance", "word_min": 0}, {"content_markdown": "Intro text that is long enough here.\n\nMore intro text for the reader today.\n\n## A\n\nAccording to NDTV the event was big and colourful for everyone.", "h1": "Aaradhya Dance Video", "faqs": []}, {"hosts": []})
 assert any("NDTV" in p for p in probs) and any("Video" in p for p in probs), probs
 
+# house Hindi style: in the pair prompt and in Hindi-first articles, not in English ones
+assert "बॉक्स ऑफिस" in calls[0][1] and "Aaj Tak" in calls[0][1] and "Never force rare bookish words" in calls[0][1]
+assert pv.HINDI_STYLE in main.style_block({}, [], {}, "Hindi") and pv.HINDI_STYLE not in main.style_block({}, [], {}, "English")
+# Hindi words written in Devanagari (रिलीज, बॉक्स ऑफिस) are not counted as Hinglish
+share, _ = pv.latin_share("फिल्म की रिलीज डेट और बॉक्स ऑफिस कलेक्शन पर फैंस की नजर है, Instagram पर पोस्ट वायरल है।")
+assert share == 0.0, share
+
 print("ALL PAIR VERSION TESTS OK")

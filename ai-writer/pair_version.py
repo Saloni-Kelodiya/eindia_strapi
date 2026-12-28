@@ -127,12 +127,22 @@ def fix_titles(article: dict, keyword: str, outlets: list[str]) -> list[str]:
 # the second-language version
 # --------------------------------------------------------------------------
 
+# How big Hindi news sites write (Aaj Tak, Dainik Bhaskar, Amar Ujala, Navbharat Times, ABP, Live Hindustan):
+# everyday spoken Hindi in Devanagari - English words people really use are written IN DEVANAGARI, not bookish Hindi.
+HINDI_STYLE = (
+    "HINDI STYLE (like Aaj Tak, Dainik Bhaskar, Amar Ujala, Navbharat Times): everyday spoken Hindi that readers use, "
+    "in Devanagari - NOT bookish / shuddh Hindi and NOT Hinglish in English letters. English words that people really "
+    "say in Hindi are written in Devanagari: फिल्म, बॉक्स ऑफिस, कलेक्शन, रिलीज, रिलीज डेट, ट्रेलर, एक्टर, एक्ट्रेस, फैंस, "
+    "वायरल, सोशल मीडिया, सुपरहिट, स्टार कास्ट, परफॉर्मेंस, स्कूल, फंक्शन, ओटीटी. Never force rare bookish words "
+    "such as चलचित्र, प्रशंसक, आय-संग्रह or प्रदर्शन-तिथि. Headlines use the same words readers "
+    "type into Google (\"बॉक्स ऑफिस कलेक्शन\", \"रिलीज डेट\"). English letters only for brand names / handles readers "
+    "know that way (Instagram, Netflix, YouTube, @handle). People, films, shows and places in Devanagari "
+    "(आराध्या बच्चन, धीरूभाई अंबानी इंटरनेशनल स्कूल, बिग बॉस 20). Numbers as digits 0-9 (not ०-९)."
+)
+
 LANG_RULES = {
-    "Hindi": ("Write in Hindi (Devanagari) like a native Hindi entertainment journalist - simple, lively, natural Hindi, "
-              "NOT a word-for-word translation. People, films, shows, places and events in Devanagari "
-              "(आराध्या बच्चन, धीरूभाई अंबानी इंटरनेशनल स्कूल, बिग बॉस 20). Keep only platform / brand names readers know "
-              "in English when there is no common Hindi spelling (Instagram, Netflix, YouTube). No Hinglish: never "
-              "write an English word where a common Hindi word exists. Numbers as digits 0-9 (not ०-९)."),
+    "Hindi": "Write like a native Hindi entertainment journalist - simple, lively and natural, NOT a word-for-word "
+             "translation. " + HINDI_STYLE,
     "English": ("Write polished, high-quality English like a senior entertainment journalist - natural, idiomatic, "
                 "NOT a word-for-word translation. Names in their usual English spelling. No Hindi words or Devanagari "
                 "except established terms (e.g. a film or song title)."),
