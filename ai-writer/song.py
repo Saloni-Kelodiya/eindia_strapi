@@ -103,7 +103,7 @@ __SOURCES__
 
 Return JSON:
 {
- "body": "Markdown, 250-500 words (shorter when there are few facts; never pad). Start with a 2-3 sentence introduction: song, film / album, singer, composer, release. Then use these ## headings, skipping any with no facts: About the Song, Singers and Music, Lyrics and Theme, Music Video, Release and Response. Short paragraphs, factual tone.",
+ "body": "70-130 words (shorter when there are few facts; never pad), in the style of the site's other song pages: one flowing paragraph, or two short ones separated by a blank line. NO headings, lists, bold, links or tables. The first sentence starts with the song title and says what kind of song it is and which film / album it is from. Then, in natural sentences, who sings it, who composed it and who wrote the lyrics, and its mood or theme. Mention the release date or the video only if it reads naturally. Write for a music fan: no duration, no video title, no channel handle, no remarks about sources, credits lists or missing information.",
  "metadescription": "130-155 characters, written to win the click on Google. Start with the song title; name the singer, film / album, composer, lyricist and release date you have. No quotes, emoji, hashtags, clickbait or Discover / Explore.",
  "genres": ["1 or 2 that clearly fit the song's mood or style, ONLY from this list: __GENRES__. Empty list when unsure."]
 }
@@ -498,10 +498,46 @@ def brief(f: dict) -> str:
     keep = {"song": f.get("title"), "film / album": f.get("album"), "singers": f.get("singers"),
             "music composers": f.get("composers"), "lyricists": f.get("lyricists"),
             "credited artists (roles not stated)": None if f.get("singers") else f.get("credited"),
-            "release date": f.get("releaseDate"), "duration": f.get("duration"), "music label": f.get("label"),
+            "release date": f.get("releaseDate"),
+            "music label": "T-Series" if norm(f.get("label")).startswith("supercassettes") else f.get("label"),
             "language": f.get("languages"), "genre": f.get("genres"),
-            "official video": f"\"{f['video']['title']}\" on the YouTube channel {f['video']['channel']}" if f.get("video") else None}
+            "official video": f"on YouTube, channel {f['video']['channel']}" if f.get("video") else None}
     return json.dumps({k: v for k, v in keep.items() if v}, ensure_ascii=False)
+
+
+# Text about the sources instead of the song: "(विषयसूची के अनुसार)", "according to the credits", "not mentioned in the facts".
+SOURCE_TALK = re.compile(r"विषय\s?-?सूची|(?:स्रोत|स्रोतों|क्रेडिट|क्रेडिट्स|तथ्यों) के अनुसार|दिए गए (?:तथ्य|स्रोत)|(?:तथ्यों|स्रोतों|स्रोत) में"
+                         r"|table of contents|(?:according to|as per|based on|mentioned in|listed in|stated in) (?:the )?(?:\w+ )?"
+                         r"(?:sources?|facts|credits|contents?|track ?list(?:ing)?)\b|(?:provided|given|available) (?:facts|sources?|information)", re.I)
+WORD = r"\w\u0900-\u0963\u0966-\u097F"            # \w does not cover Hindi vowel signs
+
+
+def house_body(raw: Any, title: str, album: str, language: str) -> str:
+    """The body in the format of the live song pages, whatever Markdown the AI returned: plain paragraphs, no
+    headings (the page has its own), the song and the film / album in bold at their first mention."""
+    paragraphs = []
+    for block in re.split(r"\n\s*\n", str(raw or "").replace("\r", "")):
+        lines = []
+        for line in block.split("\n"):
+            line = line.strip()
+            if re.match(r"#{1,6}(\s|$)", line) or re.fullmatch(r"(\*\*|__)[^*_]+(\*\*|__):?|[-*_=]{3,}", line):
+                continue                                # heading, a bold line used as one, or a rule
+            line = re.sub(r"^(?:[-*•>]|\d+[.)])\s+", "", line)
+            line = re.sub(r"!?\[([^\]]*)\]\([^)]*\)", r"\1", line)
+            lines.append(re.sub(r"\*+|`+|__", "", line))
+        text = re.sub(r"\s*\([^()]*\)", lambda m: "" if SOURCE_TALK.search(m.group()) else m.group(), " ".join(lines))
+        kept = [x for x in re.split(r"(?<=[.!?।])\s+", text) if not SOURCE_TALK.search(x)
+                # an English sentence on the Hindi page
+                and not (language == "hi" and not re.search(r"[\u0900-\u097F]", x) and len(re.findall(r"[A-Za-z]{2,}", x)) > 3)]
+        if text := _c(" ".join(kept)):
+            paragraphs.append(text)
+    body = "\n\n".join(paragraphs)
+    for name in sorted({title, album} - {"", None}, key=len, reverse=True):
+        for m in re.finditer(rf"(?<![{WORD}]){re.escape(name)}(?![{WORD}])", body, re.I):
+            if body[:m.start()].count("**") % 2 == 0:   # not inside a longer name that is already bold
+                body = f"{body[:m.start()]}**{m.group()}**{body[m.end():]}"
+                break
+    return body
 
 
 async def write_page(client: httpx.AsyncClient, f: dict, sources: list[dict], language: str, instructions: str,
@@ -518,7 +554,7 @@ async def write_page(client: httpx.AsyncClient, f: dict, sources: list[dict], la
     content: dict = {}
     if cel.OPENAI_API_KEY:
         prompt = (CONTENT_PROMPT.replace("__TITLE__", shown["title"])
-                  .replace("__LANGUAGE__", "Hindi (Devanagari script), headings too" if language == "hi" else "English")
+                  .replace("__LANGUAGE__", "Hindi (every sentence in Hindi, Devanagari script, names too)" if language == "hi" else "English")
                   .replace("__GENRES__", ", ".join(allowed))
                   .replace("__FACTS__", brief(shown))
                   .replace("__SOURCES__", "\n\n".join(s["text"][:7000] for s in sources[:3]) or "(none)")
@@ -528,13 +564,15 @@ async def write_page(client: httpx.AsyncClient, f: dict, sources: list[dict], la
             content = got if isinstance(got, dict) else {}
         except Exception as e:  # noqa: BLE001
             notes.append(f"CHECK body not written: AI failed ({cel._err(e)})")
-    body = str(content.get("body") or "").strip()
-    if body and len(body) < MIN_BODY_CHARS:
-        notes.append("CHECK body was too short (under 120 characters) and was left empty")
-        body = ""
-    if body and not in_language(body, language):
+    raw_body = str(content.get("body") or "").strip()
+    body = ""
+    if raw_body and not in_language(raw_body, language):
         notes.append(f"CHECK body was not written in {'Hindi' if language == 'hi' else 'English'} and was left empty: run the song again")
-        body = ""
+    elif raw_body:
+        body = house_body(raw_body, shown["title"], shown["album"], language)
+        if len(body) < MIN_BODY_CHARS:
+            notes.append("CHECK body was too short (under 120 characters) and was left empty: run the song again")
+            body = ""
     raw_meta = _c(content.get("metadescription"))
     meta = seo_meta.choose(raw_meta if in_language(raw_meta, language) else "", shown["title"],
                            seo_meta.song_meta(shown, language), seo_meta.SONG_INTENTS, language, notes)

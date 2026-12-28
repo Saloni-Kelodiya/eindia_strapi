@@ -118,6 +118,24 @@ OST = "{{Infobox album | type = soundtrack | artist = %s }}{{Track listing | ext
 ost = lambda artist: s.wiki_facts([{"kind": "album", "wikitext": OST % artist}], "Test Song")  # noqa: E731
 assert ost("[[Tune Maker]]")["composers"] == ["Tune Maker"] and ost("[[Tune Maker]]")["singers"] == ["Voice One"]
 assert not ost("[[Tune Maker]] and Second Maker").get("composers") and not ost("Various artists").get("composers")
+# body: the format of the live pages, also when the AI returns headings, lists or notes on its sources
+draft = """## About the Song
+मंगल रंग फिल्म Ramayana का एक गीत है। इसे कुमार V (विषयसूची के अनुसार) ने गाया है।
+
+## Singers and Music
+**गायक और संगीत**
+- इसका संगीत [ए. आर. रहमान](https://x.in/a) ने दिया है।
+The official video is on YouTube.
+यह जानकारी दिए गए तथ्यों पर आधारित है। गीत (हिंदी) मंगल रंगों की बात करता है।"""
+assert s.house_body(draft, "मंगल रंग", "Ramayana", "hi") == (
+    "**मंगल रंग** फिल्म **Ramayana** का एक गीत है। इसे कुमार V ने गाया है।\n\n"
+    "इसका संगीत ए. आर. रहमान ने दिया है। गीत (हिंदी) मंगल रंगों की बात करता है।"), s.house_body(draft, "मंगल रंग", "Ramayana", "hi")
+assert s.house_body("मंगल रंगों का गीत मंगल रंग।", "मंगल रंग", "", "hi") == "मंगल रंगों का गीत **मंगल रंग**।"
+assert s.house_body("Dhoom Again is from Dhoom.", "Dhoom Again", "Dhoom", "en") == "**Dhoom Again** is from **Dhoom**."
+assert s.house_body("Kesariya\nis #1. According to the credits, X sang it.", "Kesariya", "Kesariya", "en") == "**Kesariya** is #1."
+assert s.house_body(None, "X", "", "en") == ""
+facts = s.brief({"title": "X", "duration": "4:37", "label": "Super Cassettes Industries Private Limited", "video": {"title": "X (Official) | A | B", "channel": "T-Series"}})
+assert "T-Series" in facts and not any(x in facts for x in ("4:37", "Super", "Official"))
 print("HELPERS OK")
 
 # ---- 1) iTunes + Wikipedia film page with a track listing
@@ -160,8 +178,8 @@ STATE.update(wiki=True)
 STATE["searches"].clear()
 both = asyncio.run(s.write_songs("Test Song", ["en", "hi"]))["versions"]
 assert [v["fields"]["language"] for v in both] == ["en", "hi"] and len(STATE["searches"]) == 3      # researched once
-assert both[0]["fields"]["title"] == "Test Song" and both[0]["fields"]["body"].startswith("Test Song is")
-assert both[1]["fields"]["title"] == "टेस्ट सॉन्ग" and both[1]["fields"]["body"].startswith("टेस्ट सॉन्ग")
+assert both[0]["fields"]["title"] == "Test Song" and both[0]["fields"]["body"].startswith("**Test Song** is a romantic song from **Test Film**. Test Song is")
+assert both[1]["fields"]["title"] == "टेस्ट सॉन्ग" and both[1]["fields"]["body"].startswith("**टेस्ट सॉन्ग** एक")
 same = ("platforms", "genres", "category", "thumbnail_url", "languages")
 assert all(both[0][k] == both[1][k] for k in same) and both[0]["fields"]["releaseDate"] == both[1]["fields"]["releaseDate"]
 STATE["bad_hindi"] = True                                    # English text for the Hindi page is not saved
