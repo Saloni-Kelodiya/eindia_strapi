@@ -90,7 +90,8 @@ def handler(request: httpx.Request) -> httpx.Response:
                    "label": "T-Series", "languages": ["Hindi"] if STATE["wiki"] is False else [], "genres": ["Ignored"],
                    "releaseDate": "", "duration": "9:99"}
         else:
-            out = {"body": "Test Song is a romantic song from Test Film. " * 6, "metadescription": "Discover this song!", "genres": ["romantic", "Made Up"]}
+            hindi = "Language: Hindi" in prompt and not STATE.get("bad_hindi")
+            out = {"body": ("टेस्ट सॉन्ग एक रोमांटिक गाना है। " if hindi else "Test Song is a romantic song from Test Film. ") * 6, "metadescription": "Discover this song!", "genres": ["romantic", "Made Up"]}
         return J({"choices": [{"message": {"content": json.dumps(out)}}]})
     return httpx.Response(404)
 
@@ -155,7 +156,20 @@ r = run("Test Song", "hi")
 assert r["fields"]["title"] == "टेस्ट सॉन्ग" and r["fields"]["title_en"] == "Test Song" and r["fields"]["language"] == "hi"
 assert r["singers"] == [{"name": "वॉयस वन", "name_en": "Voice One"}]
 assert r["fields"]["metadescription"].startswith("टेस्ट सॉन्ग") and "Devanagari" in STATE["prompts"][-1]
-print("HINDI OK")
+STATE.update(wiki=True)
+STATE["searches"].clear()
+both = asyncio.run(s.write_songs("Test Song", ["en", "hi"]))["versions"]
+assert [v["fields"]["language"] for v in both] == ["en", "hi"] and len(STATE["searches"]) == 3      # researched once
+assert both[0]["fields"]["title"] == "Test Song" and both[0]["fields"]["body"].startswith("Test Song is")
+assert both[1]["fields"]["title"] == "टेस्ट सॉन्ग" and both[1]["fields"]["body"].startswith("टेस्ट सॉन्ग")
+same = ("platforms", "genres", "category", "thumbnail_url", "languages")
+assert all(both[0][k] == both[1][k] for k in same) and both[0]["fields"]["releaseDate"] == both[1]["fields"]["releaseDate"]
+STATE["bad_hindi"] = True                                    # English text for the Hindi page is not saved
+both = asyncio.run(s.write_songs("Test Song", ["en", "hi"]))["versions"]
+assert both[0]["fields"]["body"] and both[1]["fields"]["body"] is None and any("not written in Hindi" in n for n in both[1]["notes"])
+assert not any("not written in" in n for n in both[0]["notes"])
+STATE.update(bad_hindi=False, wiki=False)
+print("HINDI + BOTH LANGUAGES OK")
 
 # ---- 5) YouTube link, no OpenAI key, not found
 r = run("https://youtu.be/officialAAA", "en")

@@ -12,6 +12,7 @@ Same approach as movie.py, for the Song content type:
   5. AI (cheapest OpenAI nano) pass 1 fills ONLY gaps from those sources, and every name must really appear in them;
      pass 2 writes the body and meta description from the collected facts. No lyrics are ever quoted (copyright).
 
+One research run gives an English AND a Hindi page (two Song entries) unless one language is asked for.
 Returns data for the Song schema; Strapi (src/api/song/services/ai-song.ts) saves it as a DRAFT.
 """
 from __future__ import annotations
@@ -503,7 +504,59 @@ def brief(f: dict) -> str:
     return json.dumps({k: v for k, v in keep.items() if v}, ensure_ascii=False)
 
 
+async def write_page(client: httpx.AsyncClient, f: dict, sources: list[dict], language: str, instructions: str,
+                     allowed: list[str]) -> dict:
+    """The page in one language, from facts that are the same for both: names, body, meta description, genre."""
+    notes: list[str] = []
+    # Hindi page: Hindi title and names; English stays for the slug and the profile lookup.
+    hi: dict[str, str] = {}
+    if language == "hi":
+        hi = await to_hindi([f["title"], f["album"], *f["singers"], *f["composers"], *f["lyricists"], *f["credited"]], notes, "names")
+    tr = lambda t: hi.get(t, t)  # noqa: E731
+    shown = {**f, "title": tr(f["title"]), "album": tr(f["album"]),
+             **{k: [tr(n) for n in f[k]] for k in ("singers", "composers", "lyricists", "credited")}}
+    content: dict = {}
+    if cel.OPENAI_API_KEY:
+        prompt = (CONTENT_PROMPT.replace("__TITLE__", shown["title"])
+                  .replace("__LANGUAGE__", "Hindi (Devanagari script), headings too" if language == "hi" else "English")
+                  .replace("__GENRES__", ", ".join(allowed))
+                  .replace("__FACTS__", brief(shown))
+                  .replace("__SOURCES__", "\n\n".join(s["text"][:7000] for s in sources[:3]) or "(none)")
+                  .replace("__INSTRUCTIONS__", f"Editor instructions: {instructions}" if instructions else ""))
+        try:
+            got = await cel.openai_json(client, SYSTEM, prompt)
+            content = got if isinstance(got, dict) else {}
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"CHECK body not written: AI failed ({cel._err(e)})")
+    body = str(content.get("body") or "").strip()
+    if body and len(body) < MIN_BODY_CHARS:
+        notes.append("CHECK body was too short (under 120 characters) and was left empty")
+        body = ""
+    if body and not in_language(body, language):
+        notes.append(f"CHECK body was not written in {'Hindi' if language == 'hi' else 'English'} and was left empty: run the song again")
+        body = ""
+    raw_meta = _c(content.get("metadescription"))
+    meta = seo_meta.choose(raw_meta if in_language(raw_meta, language) else "", shown["title"],
+                           seo_meta.song_meta(shown, language), seo_meta.SONG_INTENTS, language, notes)
+    picked = {norm(g) for g in content.get("genres") or [] if isinstance(g, str)}
+    return {"language": language, "tr": tr, "title": shown["title"], "album": shown["album"], "body": body, "meta": meta,
+            "genres": [g for g in allowed if norm(g) in picked][:2], "notes": notes}
+
+
+def in_language(text: str, language: str) -> bool:
+    """Hindi text is mostly Devanagari letters, English text mostly is not."""
+    hindi, latin = len(re.findall(r"[\u0900-\u097F]", text)), len(re.findall(r"[A-Za-z]", text))
+    return hindi > latin if language == "hi" else latin >= hindi
+
+
 async def write_song(name: str, language: str, instructions: str = "", genres: list[str] | None = None) -> dict:
+    """One language."""
+    got = await write_songs(name, [language], instructions, genres)
+    return got["versions"][0] if got["ok"] else got
+
+
+async def write_songs(name: str, languages: list[str], instructions: str = "", genres: list[str] | None = None) -> dict:
+    """Researches the song ONCE and writes one page per language: {"ok": True, "versions": [...]}."""
     started = time.monotonic()
     notes: list[str] = []
     cel.PROBLEMS.clear()
@@ -607,39 +660,11 @@ async def write_song(name: str, language: str, instructions: str = "", genres: l
             except Exception as e:  # noqa: BLE001
                 notes.append(f"CHECK AI facts pass failed ({cel._err(e)}): only iTunes / Wikipedia values were used")
 
-        # Hindi page: Hindi title and names; English stays for the slug and the profile lookup.
-        hi: dict[str, str] = {}
-        if language == "hi":
-            hi = await to_hindi([f["title"], f["album"], *f["singers"], *f["composers"], *f["lyricists"], *f["credited"]], notes, "names")
-        tr = lambda t: hi.get(t, t)  # noqa: E731
-        shown = {**f, "title": tr(f["title"]), "album": tr(f["album"]),
-                 **{k: [tr(n) for n in f[k]] for k in ("singers", "composers", "lyricists", "credited")}}
-
-        # 5) AI pass 2: body, meta description and genre (only one the site already has)
+        # 5) the page in each language: one research run, so the facts are the same in all of them
         allowed = [_c(g, 60) for g in genres or [] if _c(g)] or list(DEFAULT_GENRES)
-        content: dict = {}
-        if cel.OPENAI_API_KEY:
-            prompt = (CONTENT_PROMPT.replace("__TITLE__", shown["title"])
-                      .replace("__LANGUAGE__", "Hindi (Devanagari script), headings too" if language == "hi" else "English")
-                      .replace("__GENRES__", ", ".join(allowed))
-                      .replace("__FACTS__", brief(shown))
-                      .replace("__SOURCES__", "\n\n".join(s["text"][:7000] for s in sources[:3]) or "(none)")
-                      .replace("__INSTRUCTIONS__", f"Editor instructions: {instructions}" if instructions else ""))
-            try:
-                got = await cel.openai_json(client, SYSTEM, prompt)
-                content = got if isinstance(got, dict) else {}
-            except Exception as e:  # noqa: BLE001
-                notes.append(f"CHECK body not written: AI failed ({cel._err(e)})")
-        body = str(content.get("body") or "").strip()
-        if body and len(body) < MIN_BODY_CHARS:
-            notes.append("CHECK body was too short (under 120 characters) and was left empty")
-            body = ""
-        picked = {norm(g) for g in content.get("genres") or [] if isinstance(g, str)}
-        f["genres"] = [g for g in allowed if norm(g) in picked][:2]
+        written = await asyncio.gather(*(write_page(client, f, sources, lang, instructions, allowed) for lang in languages))
+        f["genres"] = next((w["genres"] for w in written if w["genres"]), [])
         thumb = await thumbnail_for(client, video.get("id"))
-
-    def rows(names: list[str]) -> list[dict]:
-        return [{"name": tr(n), "name_en": n} for n in names]
 
     # song_singer = who sings; song_artists = the other people behind the song (composer, then lyricist).
     singer_keys = {norm(n) for n in f["singers"]}
@@ -657,8 +682,6 @@ async def write_song(name: str, language: str, instructions: str = "", genres: l
     if not video:
         notes.append("MISSING YouTube link: no video from a music label or the artist was found")
     notes += [f"CHECK {p}" for p in cel.PROBLEMS]
-    meta = seo_meta.choose(content.get("metadescription"), shown["title"], seo_meta.song_meta(shown, language),
-                           seo_meta.SONG_INTENTS, language, notes)
     category = next((CATEGORY[k] for k in (str(x).lower() for x in [f.get("store_genre"), *f["languages"][:1]]) if k in CATEGORY), None)
     platforms = [{"name": "YouTube", "url": f"https://www.youtube.com/watch?v={video['id']}"}] if video else []
     platforms += [{"name": n, "url": links[n]} for n in ("Spotify", "Apple Music", "Jiosaavn", "Gaana") if n in links]
@@ -667,22 +690,26 @@ async def write_song(name: str, language: str, instructions: str = "", genres: l
         notes.append(f"MISSING links: {', '.join(lost)} (this song's page was not found there)")
     report["sources"] += [s["url"] for s in sources]
     report["seconds"] = round(time.monotonic() - started, 1)
-    return {
-        "ok": True,
-        "fields": {
-            "title": shown["title"], "title_en": f["title"],       # title_en: slug and lookups only
-            "album": shown["album"] or None, "releaseDate": f.get("releaseDate"),
-            "duration": (f.get("duration") or "").replace(":", ".") or None,      # the site shows 4.28, not 4:28
-            "body": body or None, "metadescription": meta or None, "language": "hi" if language == "hi" else "en",
-        },
-        "album_en": f["album"] or None,
-        "platforms": platforms, "category": category,
-        # The 16:9 video thumbnail first (the field is a thumbnail), else the square cover art.
-        "thumbnail_url": thumb or f.get("cover_url"),
-        "singers": rows(f["singers"]), "artists": rows(artists[:MAX_PEOPLE]),
-        "genres": f["genres"], "languages": f["languages"],
-        "notes": notes, "report": report,
-    }
+    def version(w: dict) -> dict:
+        rows = lambda names: [{"name": w["tr"](n), "name_en": n} for n in names]  # noqa: E731
+        return {
+            "ok": True,
+            "fields": {
+                "title": w["title"], "title_en": f["title"],       # title_en: slug and lookups only
+                "album": w["album"] or None, "releaseDate": f.get("releaseDate"),
+                "duration": (f.get("duration") or "").replace(":", ".") or None,      # the site shows 4.28, not 4:28
+                "body": w["body"] or None, "metadescription": w["meta"] or None, "language": w["language"],
+            },
+            "album_en": f["album"] or None,
+            "platforms": platforms, "category": category,
+            # The 16:9 video thumbnail first (the field is a thumbnail), else the square cover art.
+            "thumbnail_url": thumb or f.get("cover_url"),
+            "singers": rows(f["singers"]), "artists": rows(artists[:MAX_PEOPLE]),
+            "genres": f["genres"], "languages": f["languages"],
+            "notes": [*notes, *w["notes"]], "report": report,
+        }
+
+    return {"ok": True, "versions": [version(w) for w in written]}
 
 
 @router.post("/song-writer")
@@ -693,10 +720,12 @@ async def song_writer(request: Request, x_ai_writer_secret: str = Header(default
     name = _c(body.get("name") or body.get("title"), 200)
     if not name:
         return JSONResponse({"ok": False, "error": "song title or YouTube link is required"}, status_code=400)
-    language = "hi" if str(body.get("language") or "").lower() in ("hi", "hindi") else "en"
+    # Default: English and Hindi from one research run. "en" or "hi" alone writes only that one.
+    asked = str(body.get("language") or "").lower()
+    languages = ["hi"] if asked in ("hi", "hindi") else ["en"] if asked in ("en", "english") else ["en", "hi"]
     try:
         genres = body.get("genres") if isinstance(body.get("genres"), list) else None
-        result = await asyncio.wait_for(write_song(name, language, str(body.get("instructions") or ""), genres),
+        result = await asyncio.wait_for(write_songs(name, languages, str(body.get("instructions") or ""), genres),
                                         timeout=TOTAL_BUDGET_SECONDS)
     except asyncio.TimeoutError:
         return JSONResponse({"ok": False, "error": "timed out"}, status_code=504)

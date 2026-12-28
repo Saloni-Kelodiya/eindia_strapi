@@ -5,6 +5,7 @@
 // - Input: a title ("Title", "Title - Film", "Title - Singer") or a YouTube link.
 // - Upsert: an existing song is found by slug or title within the same language, and only when its album is the
 //   same or empty (many songs share a title). On update only EMPTY fields are filled, unless "overwrite" is on.
+// - Each song gives TWO entries from one research run: language "en" and language "hi".
 // - Hindi song: a separate entry; slug from the English title + "-hindi"; names in Hindi, linked to Hindi profiles.
 // - song_singer = who sings; song_artists = composer, then lyricist. Each is linked to a celebrity profile that
 //   ALREADY exists, else saved by name with the "profile does not exist" switch on. Profiles are never created.
@@ -53,7 +54,7 @@ type WriterResult = {
   report: any;
 };
 
-const fetchSongFields = async (input: SongInput, genres: string[]): Promise<WriterResult> => {
+const fetchSongFields = async (input: SongInput, genres: string[]): Promise<WriterResult[]> => {
   let res: Response;
   try {
     res = await fetch(writerUrl(), {
@@ -75,7 +76,7 @@ const fetchSongFields = async (input: SongInput, genres: string[]): Promise<Writ
   if (!res.ok || !data.ok) {
     throw new SongError(data.error || `AI writer error ${res.status}`, res.status >= 400 && res.status < 500 ? res.status : 502);
   }
-  return data as WriterResult;
+  return data.versions as WriterResult[];
 };
 
 const same = (a?: string | null, b?: string | null) =>
@@ -143,7 +144,10 @@ const uniqueSlug = async (strapi: any, title: string, album: string, suffix: str
   return `${title}-${Date.now()}${suffix}`;
 };
 
-export const upsertSong = async (strapi: any, result: WriterResult, opts: { overwrite?: boolean } = {}) => {
+/** Thumbnail URL -> media id, so the English and the Hindi entry share one uploaded file. */
+type Uploads = Record<string, number>;
+
+export const upsertSong = async (strapi: any, result: WriterResult, opts: { overwrite?: boolean; uploads?: Uploads } = {}) => {
   const f = result.fields;
   const lang = f.language === 'hi' ? 'hi' : 'en';
   const suffix = lang === 'hi' ? '-hindi' : '';
@@ -182,8 +186,13 @@ export const upsertSong = async (strapi: any, result: WriterResult, opts: { over
   if (want('categories', category && [category.documentId])) set('categories', [category.documentId]);
   if (!category && isEmpty(existing?.categories)) notes.push('MISSING category: choose Bollywood, Hollywood... (the song page address uses it).');
   if (want('thumbnail', result.thumbnail_url)) {
-    const [id] = await uploadMany(strapi, [{ url: result.thumbnail_url as string, name: `${data.slug || existing?.slug || base}-thumbnail` }], notes);
-    if (id) set('thumbnail', id);
+    const url = result.thumbnail_url as string;
+    const uploads = opts.uploads || {};
+    const id = uploads[url] || (await uploadMany(strapi, [{ url, name: `${base}-thumbnail` }], notes))[0];
+    if (id) {
+      uploads[url] = id;
+      set('thumbnail', id);
+    }
   }
 
   for (const [field, uid, key, values] of [
@@ -223,24 +232,28 @@ export const upsertSong = async (strapi: any, result: WriterResult, opts: { over
   return { entry, action: isNew ? 'created' : 'updated', filled, kept, notes };
 };
 
+/** Researches the song once and saves an English and a Hindi entry (or only input.language when it is given). */
 export const generateSongDraft = async (strapi: any, input: SongInput) => {
   const name = String(input.name || '').trim();
   if (!name) throw new SongError('Song title or YouTube link is required', 400);
   const genres = await strapi.documents(GENRE).findMany({ fields: ['name'], limit: 100 });
   const names = genres.map((g: any) => String(g.name || '').trim()).filter(Boolean);
-  const result = await fetchSongFields({ ...input, name }, [...new Set<string>(names)]);
-  const { entry, action, filled, kept, notes } = await upsertSong(strapi, result, { overwrite: input.overwrite });
-  return {
-    documentId: entry.documentId,
-    title: entry.title,
-    album: entry.album,
-    action,
-    status: 'draft',
-    filled,
-    kept,
-    notes,
-    source: result.report?.source,
-    sources: result.report?.sources ?? [],
-    seconds: result.report?.seconds,
-  };
+  const versions = await fetchSongFields({ ...input, name }, [...new Set<string>(names)]);
+
+  const entries: any[] = [];
+  const uploads: Uploads = {};
+  for (const version of versions) {
+    const language = version.fields.language;
+    try {
+      const { entry, ...saved } = await upsertSong(strapi, version, { overwrite: input.overwrite, uploads });
+      entries.push({ language, documentId: entry.documentId, title: entry.title, album: entry.album, status: 'draft', ...saved });
+    } catch (e: any) {
+      // One language failing must not hide that the other one was saved.
+      strapi.log.error(`[song] ${language} entry of "${name}" not saved: ${e?.message || e}`);
+      entries.push({ language, error: `Not saved: ${e?.message || e}` });
+    }
+  }
+  if (entries.every((e) => e.error)) throw new SongError(entries[0]?.error || 'Nothing was saved');
+  const report = versions[0]?.report;
+  return { entries, source: report?.source, sources: report?.sources ?? [], seconds: report?.seconds };
 };
