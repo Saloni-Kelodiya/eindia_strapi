@@ -3349,7 +3349,7 @@ FIELD RULES
 - meta_description: max 160 characters, includes the keyword, says what the reader learns.
 - summary: max 200 characters, one or two plain sentences summarising the content.
 - meta_keywords: 5-10 popular search keywords for this content, comma-separated, most important first.
-- tags: names of the celebrities and movies / shows the content is about (official spellings, max 8). No generic words.
+- tags: the celebrities and movies / shows the content is about (max 8, no generic words). Each tag = {"name": official ENGLISH spelling in English letters - ALWAYS English, even when the article is in Hindi (e.g. "Sayali Kamble Patil", "Dil Raju"), "hindi_name": the same name in Devanagari (e.g. "सायली कांबले पाटिल", "दिल राजू")}.
 - about_title: true if the content is about a specific movie, web series, TV show or web show (or a list of them).
 - what_to_watch: true if it is "what to watch" content (recommendations, where/when to stream, OTT release, reviews of a title).
 - genres: ONLY when what_to_watch is true: genres such as Thriller, Drama, Comedy, Action, Romance, Horror (max 4). Else [].
@@ -3372,7 +3372,7 @@ $body
 
 Return ONLY valid JSON with exactly these keys:
 {"main_category": "", "category": "", "typecontent": null, "related_to": null, "title": "", "h1_title": "",
- "primary_image_alt": "", "meta_description": "", "summary": "", "meta_keywords": "", "tags": [],
+ "primary_image_alt": "", "meta_description": "", "summary": "", "meta_keywords": "", "tags": [{"name": "", "hindi_name": ""}],
  "about_title": false, "what_to_watch": false, "genres": [], "release_year": null, "rating": null,
  "pros_1": null, "pros_2": null, "cons_1": null, "cons_2": null, "watching_platform": []}"""
 
@@ -3426,6 +3426,32 @@ def language_code(language: str) -> str:
     return "hi" if str(language or "").strip().lower() in {"hindi", "hi", "हिंदी", "हिन्दी"} else "en"
 
 
+DEVANAGARI_RX = re.compile(r"[\u0900-\u097f]")
+
+
+def tag_names(value) -> dict:
+    """Tags: English name (tag.name) + Hindi name (tag.hindi_name), like the movie / celebrity automation.
+    Accepts [{"name", "hindi_name"}] or plain strings; a Hindi-only name stays but is flagged for the editor."""
+    names, hindi, hindi_only = [], {}, []
+    items = value if isinstance(value, list) else re.split(r"[,\n]", str(value or ""))
+    for item in items:
+        if isinstance(item, dict):
+            en, hi = str(item.get("name") or "").strip(" .#"), str(item.get("hindi_name") or "").strip(" .#")
+        else:
+            en, hi = str(item or "").strip(" .#"), ""
+        if DEVANAGARI_RX.search(en) and hi and not DEVANAGARI_RX.search(hi):
+            en, hi = hi, en                     # the two were swapped
+        if not en:
+            continue
+        if DEVANAGARI_RX.search(en):
+            hindi_only.append(en)
+        if en.lower() not in {x.lower() for x in names}:
+            names.append(re.sub(r"\s+", " ", en)[:100])
+            if hi and DEVANAGARI_RX.search(hi) and not DEVANAGARI_RX.search(en):
+                hindi[names[-1]] = re.sub(r"\s+", " ", hi)[:100]
+    return {"tags": names[:8], "tag_hindi": {k: v for k, v in hindi.items() if k in names[:8]}, "tags_hindi_only": hindi_only}
+
+
 def normalize_cms(raw: dict, article: dict, inp: dict) -> dict:
     """Apply the field-guide rules so wrong combinations can never reach Strapi."""
     raw = raw if isinstance(raw, dict) else {}
@@ -3470,7 +3496,7 @@ def normalize_cms(raw: dict, article: dict, inp: dict) -> dict:
         "meta_description": _cut(raw.get("meta_description") or article.get("meta_description"), 160),
         "summary": _cut(raw.get("summary") or article.get("meta_description"), 200),
         "meta_keywords": _cut(", ".join(_str_list(keywords, 12)), 255),
-        "tags": _str_list(raw.get("tags"), 8),
+        **tag_names(raw.get("tags")),
         "genres": _str_list(raw.get("genres"), 4) if watch else [],
         "release_year": year(raw.get("release_year")) if about_title else None,
         "rating": rating(raw.get("rating")) if about_title else None,

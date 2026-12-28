@@ -85,4 +85,11 @@ assert not any("must be in ENGLISH" in p for p in main.style_problems({"keyword"
 eng = {"content_markdown": "Salman Khan's Monster teaser is out.\n\n## Teaser\n\nFans loved the film Kick 2 (किक 2) look.", "h1": "Salman Khan's Monster Teaser", "faqs": []}
 assert not any("must be in ENGLISH" in p for p in main.style_problems({"keyword": "x", "language": "English"}, eng, {}))
 
+# tags: English name + Hindi name (tag.name / tag.hindi_name), never a Hindi tag name
+t = main.tag_names([{"name": "Sayali Kamble Patil", "hindi_name": "सायली कांबले पाटिल"}, {"name": "दिल राजू", "hindi_name": "Dil Raju"},
+                    "Monster", {"name": "Sayali Kamble Patil", "hindi_name": "x"}])
+assert t["tags"] == ["Sayali Kamble Patil", "Dil Raju", "Monster"], t
+assert t["tag_hindi"] == {"Sayali Kamble Patil": "सायली कांबले पाटिल", "Dil Raju": "दिल राजू"}, t
+assert main.tag_names(["सलमान खान"])["tags_hindi_only"] == ["सलमान खान"]
+
 print("ALL ARTICLE STYLE TESTS OK")
