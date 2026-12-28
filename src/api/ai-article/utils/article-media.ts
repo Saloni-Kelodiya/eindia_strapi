@@ -100,13 +100,19 @@ const slots = (blocks: Block[]) => {
   return [heads[0], ...(second && second !== heads[0] ? [second] : [])];
 };
 
-export const addBodyImages = async (strapi: any, blocks: Block[], opts: { images?: NewsImage[]; slug: string }) => {
+export const addBodyImages = async (
+  strapi: any,
+  blocks: Block[],
+  opts: { images?: NewsImage[]; slug: string; cache?: Map<string, any> }
+) => {
   const notes: string[] = [];
   const picked: { block: Block[]; why: string }[] = [];
   for (const img of opts.images || []) {
     if (picked.length >= 2) break;
     try {
-      const file = await uploadNewsImage(strapi, img, opts.slug);
+      // the Hindi / English twin reuses the file uploaded for the first version
+      const file = opts.cache?.get(img.url) || (await uploadNewsImage(strapi, img, opts.slug));
+      if (file) opts.cache?.set(img.url, file);
       if (file) picked.push({ block: [imageBlock(file, img.alt || img.name), creditBlock(img.credit)], why: img.video || img.url });
     } catch (e: any) {
       notes.push(`IMAGE skipped: ${img.video || img.url} (${e?.message || e})`);

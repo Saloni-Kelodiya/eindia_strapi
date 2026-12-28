@@ -63,6 +63,7 @@ export type GenerateInput = {
   format?: string;
   instructions?: string;
   author?: string | null; // author documentId
+  pair?: boolean; // also write the other language's version (English <-> Hindi); default on in the form
 };
 
 type CmsFields = {
@@ -102,6 +103,9 @@ type AiWriterArticle = {
   sources?: { title?: string; url: string }[];
   editor_notes?: string;
   cms?: CmsFields;
+  news_images?: any[];
+  pair?: AiWriterArticle & { language?: string };
+  pair_notes?: string[];
 };
 
 // Node ka built-in fetch 5 minute baad headers timeout de deta hai, isliye http module
@@ -253,97 +257,158 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
         return [];
       });
 
+      // the other language's version only on the first run (Rewrite / Retry change just this one version)
+      const current: any = await strapi.documents(UID).findOne({ documentId, fields: ['pair_document_id'] as any });
+      const wantPair = input.pair !== false && !current?.pair_document_id;
+
       const result: AiWriterArticle = await postJson(
         webhookUrl,
-        { ...input, author_name: authorName, official_handles, ...(await this.learningPayload(input)) },
+        { ...input, pair: wantPair, author_name: authorName, official_handles, ...(await this.learningPayload(input)) },
         secret ? { 'x-ai-writer-secret': secret } : {}
       );
 
-      if (!result?.content_markdown || !result?.h1) {
-        throw new Error('AI writer response is missing h1 or content_markdown');
-      }
-
-      const faqs = (result.faqs || [])
-        .filter((faq) => faq?.question && faq?.answer)
-        .map((faq) => ({ question: faq.question, answer: faq.answer }));
-      const keywords = Array.isArray(result.keywords) ? result.keywords.join(', ') : result.keywords;
-
-      const cms: CmsFields = result.cms || {};
-      const pick = (value: unknown, allowed: string[]) => (allowed.includes(String(value)) ? String(value) : null);
-      const mainCategory = pick(cms.main_category, MAIN_CATEGORIES);
-
-      const data: Record<string, any> = {
-        h1: (cms.h1_title || result.h1).slice(0, 80),
-        meta_title: (cms.title || result.meta_title)?.slice(0, 70),
-        meta_description: (cms.meta_description || result.meta_description)?.slice(0, 170),
-        slug: await this.uniqueSlug(result.slug || result.h1, documentId),
-        keywords: cms.meta_keywords || keywords || undefined,
-        featured_image_alt: cms.primary_image_alt || result.image_alt || result.h1,
-        // Manual Article form ke fields (field guide ke rules Python me lag chuke hain)
-        main_category: mainCategory,
-        language: cms.language === 'hi' ? 'hi' : 'en',
-        category: cms.category || null,
-        typecontent: mainCategory === 'news' ? pick(cms.typecontent, TYPECONTENT) : null,
-        related_to: mainCategory === 'article' ? pick(cms.related_to, RELATED_TO) : null,
-        summary: cms.summary?.slice(0, 200) || null,
-        tags: (cms.tags || []).join(', ') || null,
-        genres: (cms.genres || []).join(', ') || null,
-        release_year: cms.release_year ?? null,
-        rating: cms.rating ?? null,
-        pros_1: cms.pros_1 || null,
-        pros_2: cms.pros_2 || null,
-        cons_1: cms.cons_1 || null,
-        cons_2: cms.cons_2 || null,
-        watching_platform: (cms.watching_platform || []).filter((p) => PLATFORMS.includes(p)),
-        trending: false,
-        reading_time: cms.reading_time ?? readingTime(result.content_markdown),
-        content: markdownToBlocks(result.content_markdown),
-        sources: (result.sources || [])
-          .filter((source) => source?.url)
-          .map((source) => {
-            // Google links me kabhi "#:~:text=..." highlight jud jaata hai; wo hata do
-            const url = source.url.split('#:~:')[0];
-            return { title: source.title || url, url };
-          }),
-        faqs,
-        editor_notes: result.editor_notes?.trim() || null,
-        generation_status: 'ready',
-        generation_error: null,
-      };
-
-      // up to 2 images in 16:9, only visuals of THIS news (official YouTube video thumbnails) - never fails the article
-      try {
-        const media = await addBodyImages(strapi, data.content, { images: (result as any).news_images || [], slug: data.slug });
-        data.content = media.blocks;
-        if (media.notes.length) data.editor_notes = [data.editor_notes, ...media.notes].filter(Boolean).join('\n');
-      } catch (e: any) {
-        strapi.log.warn(`[ai-writer] body images skipped: ${e?.message || e}`);
-      }
-
-      await strapi.documents(UID).update({ documentId, data });
-
-      // Article collection me draft (Content Manager me edit + publish)
-      try {
-        const synced = await this.syncArticleDraft(documentId);
-        if (synced.warnings.length) {
-          await strapi.documents(UID).update({
-            documentId,
-            data: { editor_notes: [data.editor_notes, `Article draft: ${synced.warnings.join(' · ')}`].filter(Boolean).join('\n') } as any,
-          });
-        }
-      } catch (error: any) {
-        strapi.log.error(`[ai-writer] ${documentId}: Article draft not created: ${error.message}`);
-        await strapi.documents(UID).update({
-          documentId,
-          data: { editor_notes: [data.editor_notes, `Article draft not created: ${error.message}`].filter(Boolean).join('\n') } as any,
-        });
-      }
+      // one research, two articles: the other language's version is saved as a second AI Article + Article draft
+      const images = new Map<string, any>();   // the same news images are uploaded once for both versions
+      await this.saveResult(documentId, result, images);
+      if (wantPair) await this.savePair(documentId, input, result, images);
     } catch (error: any) {
       await strapi.documents(UID).update({
         documentId,
         data: { generation_status: 'failed', generation_error: error?.message || String(error) || 'Unknown error' } as any,
       });
       throw error;
+    }
+  },
+
+  /** Saves a writer result on one AI Article (fields, content, images) and syncs its Article draft. */
+  async saveResult(documentId: string, result: AiWriterArticle, cache?: Map<string, any>) {
+    if (!result?.content_markdown || !result?.h1) {
+      throw new Error('AI writer response is missing h1 or content_markdown');
+    }
+
+    const faqs = (result.faqs || [])
+      .filter((faq) => faq?.question && faq?.answer)
+      .map((faq) => ({ question: faq.question, answer: faq.answer }));
+    const keywords = Array.isArray(result.keywords) ? result.keywords.join(', ') : result.keywords;
+
+    const cms: CmsFields = result.cms || {};
+    const pick = (value: unknown, allowed: string[]) => (allowed.includes(String(value)) ? String(value) : null);
+    const mainCategory = pick(cms.main_category, MAIN_CATEGORIES);
+
+    const data: Record<string, any> = {
+      h1: (cms.h1_title || result.h1).slice(0, 80),
+      meta_title: (cms.title || result.meta_title)?.slice(0, 70),
+      meta_description: (cms.meta_description || result.meta_description)?.slice(0, 170),
+      slug: await this.uniqueSlug(result.slug || result.h1, documentId),
+      keywords: cms.meta_keywords || keywords || undefined,
+      featured_image_alt: cms.primary_image_alt || result.image_alt || result.h1,
+      // Manual Article form ke fields (field guide ke rules Python me lag chuke hain)
+      main_category: mainCategory,
+      language: cms.language === 'hi' ? 'hi' : 'en',
+      category: cms.category || null,
+      typecontent: mainCategory === 'news' ? pick(cms.typecontent, TYPECONTENT) : null,
+      related_to: mainCategory === 'article' ? pick(cms.related_to, RELATED_TO) : null,
+      summary: cms.summary?.slice(0, 200) || null,
+      tags: (cms.tags || []).join(', ') || null,
+      genres: (cms.genres || []).join(', ') || null,
+      release_year: cms.release_year ?? null,
+      rating: cms.rating ?? null,
+      pros_1: cms.pros_1 || null,
+      pros_2: cms.pros_2 || null,
+      cons_1: cms.cons_1 || null,
+      cons_2: cms.cons_2 || null,
+      watching_platform: (cms.watching_platform || []).filter((p) => PLATFORMS.includes(p)),
+      trending: false,
+      reading_time: cms.reading_time ?? readingTime(result.content_markdown),
+      content: markdownToBlocks(result.content_markdown),
+      sources: (result.sources || [])
+        .filter((source) => source?.url)
+        .map((source) => {
+          // Google links me kabhi "#:~:text=..." highlight jud jaata hai; wo hata do
+          const url = source.url.split('#:~:')[0];
+          return { title: source.title || url, url };
+        }),
+      faqs,
+      editor_notes: result.editor_notes?.trim() || null,
+      generation_status: 'ready',
+      generation_error: null,
+    };
+
+    // up to 2 images in 16:9, only visuals of THIS news (official YouTube video thumbnails) - never fails the article
+    try {
+      const media = await addBodyImages(strapi, data.content, { images: result.news_images || [], slug: data.slug, cache });
+      data.content = media.blocks;
+      if (media.notes.length) data.editor_notes = [data.editor_notes, ...media.notes].filter(Boolean).join('\n');
+    } catch (e: any) {
+      strapi.log.warn(`[ai-writer] body images skipped: ${e?.message || e}`);
+    }
+
+    await strapi.documents(UID).update({ documentId, data });
+
+    // Article collection me draft (Content Manager me edit + publish)
+    try {
+      const synced = await this.syncArticleDraft(documentId);
+      if (synced.warnings.length) {
+        await strapi.documents(UID).update({
+          documentId,
+          data: { editor_notes: [data.editor_notes, `Article draft: ${synced.warnings.join(' · ')}`].filter(Boolean).join('\n') } as any,
+        });
+      }
+    } catch (error: any) {
+      strapi.log.error(`[ai-writer] ${documentId}: Article draft not created: ${error.message}`);
+      await strapi.documents(UID).update({
+        documentId,
+        data: { editor_notes: [data.editor_notes, `Article draft not created: ${error.message}`].filter(Boolean).join('\n') } as any,
+      });
+    }
+  },
+
+  /** The other language's version: a second AI Article + Article draft, both linked (pair_document_id, alt_version). */
+  async savePair(documentId: string, input: GenerateInput, result: AiWriterArticle, images?: Map<string, any>) {
+    const pair = result.pair;
+    const target = /^(hi|hindi)$/i.test(String(input.language || '')) ? 'English' : 'Hindi';
+    if (!pair?.content_markdown || !pair?.h1) {
+      const note = (result.pair_notes || [])[0] || `${target.toUpperCase()} VERSION: not written by the AI writer.`;
+      const doc: any = await strapi.documents(UID).findOne({ documentId, fields: ['editor_notes'] });
+      await strapi.documents(UID).update({ documentId, data: { editor_notes: [doc?.editor_notes, note].filter(Boolean).join('\n') } as any });
+      return null;
+    }
+    // Rewrite / Retry of the new article writes only that language (pair: false)
+    const pairInput: GenerateInput = { ...input, language: target, h1: undefined, pair: false };
+    const twin = await strapi.documents(UID).create({
+      data: {
+        h1: pair.h1.slice(0, 80),
+        slug: `ai-draft-${Date.now()}-${target === 'Hindi' ? 'hi' : 'en'}`,
+        author: input.author || null,
+        generation_status: 'generating',
+        generation_error: null,
+        generation_input: pairInput,
+        pair_document_id: documentId,
+      } as any,
+    });
+    await strapi.documents(UID).update({ documentId, data: { pair_document_id: twin.documentId } as any });
+    try {
+      await this.saveResult(twin.documentId, pair as AiWriterArticle, images);
+      await this.linkAltVersions(documentId, twin.documentId);
+    } catch (error: any) {
+      await strapi.documents(UID).update({
+        documentId: twin.documentId,
+        data: { generation_status: 'failed', generation_error: error?.message || String(error) } as any,
+      });
+      strapi.log.error(`[ai-writer] ${twin.documentId} (${target} version) failed: ${error?.message || error}`);
+    }
+    return twin.documentId;
+  },
+
+  /** Article.alt_version both ways: the English draft points to the Hindi one and the Hindi draft to the English one. */
+  async linkAltVersions(aiA: string, aiB: string) {
+    if (!(strapi as any).contentTypes?.['api::article.article']?.attributes?.alt_version) return;
+    const [a, b]: any[] = await Promise.all(
+      [aiA, aiB].map((documentId) => strapi.documents(UID).findOne({ documentId, fields: ['article_document_id'] }))
+    );
+    if (!a?.article_document_id || !b?.article_document_id) return;
+    for (const [from, to] of [[a.article_document_id, b.article_document_id], [b.article_document_id, a.article_document_id]]) {
+      await strapi.documents('api::article.article').update({ documentId: from, data: { alt_version: to } as any });
     }
   },
 
@@ -544,6 +609,9 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
       }
     }
     await strapi.documents(UID).delete({ documentId });
+    // the English / Hindi twin stays; it just no longer points to the deleted one
+    const twins: any[] = await strapi.documents(UID).findMany({ filters: { pair_document_id: documentId } as any, fields: ['documentId'] as any });
+    for (const twin of twins) await strapi.documents(UID).update({ documentId: twin.documentId, data: { pair_document_id: null } as any });
     return { documentId, articleDeleted };
   },
 
@@ -693,16 +761,19 @@ export default factories.createCoreService(UID, ({ strapi }) => ({
         data: { fileInfo: { name, alternativeText: alt, caption: null } },
         files: { filepath: tmp, originalFilename: name, mimetype: 'image/jpeg', size: jpg.length },
       });
-      await strapi.documents(UID).update({
-        documentId,
-        data: { featured_image: uploaded.id, featured_image_alt: alt } as any,
-      });
-      const linked: any = await strapi.documents(UID).findOne({ documentId, fields: ['article_document_id'] });
-      if (linked?.article_document_id) {
-        await strapi.documents(ARTICLE).update({
-          documentId: linked.article_document_id,
-          data: { hero_image: uploaded.id, primary_image_alt: alt } as any,
-        });
+      // same story in two languages: the image goes on this article and on its English / Hindi twin (each keeps its own alt)
+      const self: any = await strapi.documents(UID).findOne({ documentId, fields: ['pair_document_id'] as any });
+      for (const id of [documentId, self?.pair_document_id].filter(Boolean)) {
+        const item: any = await strapi.documents(UID).findOne({ documentId: id, fields: ['article_document_id', 'featured_image_alt', 'h1'] });
+        if (!item) continue;
+        const itemAlt = id === documentId ? alt : item.featured_image_alt || item.h1 || alt;
+        await strapi.documents(UID).update({ documentId: id, data: { featured_image: uploaded.id, featured_image_alt: itemAlt } as any });
+        if (item.article_document_id) {
+          await strapi.documents(ARTICLE).update({
+            documentId: item.article_document_id,
+            data: { hero_image: uploaded.id, primary_image_alt: itemAlt } as any,
+          });
+        }
       }
       return { id: uploaded.id, url: uploaded.url, name: uploaded.name, alt, width, height };
     } finally {

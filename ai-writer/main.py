@@ -127,6 +127,7 @@ app.include_router(movie_awards_router)
 # Movie automation (movie.py): POST /movie-writer
 from movie import router as movie_router  # noqa: E402
 import social_embed  # noqa: E402
+import pair_version  # noqa: E402
 app.include_router(movie_router)
 
 class WriterError(Exception):
@@ -259,6 +260,8 @@ def normalize_input(body: dict) -> dict:
         "style_samples": [x for x in (body.get("style_samples") or []) if isinstance(x, dict)][:3],
         # verified social accounts of EntertainIndia celebrity profiles named in the keyword (sent by Strapi)
         "official_handles": [x for x in (body.get("official_handles") or []) if isinstance(x, dict)][:12],
+        # Strapi asks for the other language's version too (English <-> Hindi) from the same research
+        "pair": bool(body.get("pair")),
     }
 
 
@@ -1486,7 +1489,7 @@ $excerpts
 HOW TO USE THE FACT SHEET
 - Cover ranked_items in rank order following article_plan. Do not add, drop or re-rank items. Never include excluded_do_not_include items (a one-line "why X is not on this list" is allowed only if readers would expect it).
 - Uncertainty language by status (rule 12): confirmed -> "the makers announced..."; reported -> "according to reports..." / "according to <outlet>..."; estimated -> "estimated at..."; disputed -> "reports differ..."; unknown -> "has not been officially disclosed". Low-confidence facts: label clearly or omit (rule 40).
-- Name a source (outlet) at most 2-3 times in the WHOLE article, only for a disputed or surprising figure. Everywhere else state facts directly ("Made on a reported ₹300 crore budget, the film...", "Critics called the screenplay..."). Never write "according to X's listing", "quoted in", "the table marks it" or similar.
+- NEVER name websites, newspapers, TV channels or news agencies (BBC, Indian Express, NDTV, Pinkvilla, PTI...) anywhere - not even for a disputed figure: write "according to reports" / "reports suggest". State facts directly ("Made on a reported ₹300 crore budget, the film...", "Critics called the screenplay..."). Never write "according to X's listing", "quoted in", "the table marks it" or similar.
 - previous_value: mention only when the change itself matters to the reader (e.g. a postponement), in one sentence.
 - No headings or sentences about the research / fact-checking process (rule C3).
 - No unsupported superlatives (rule 45); keep Part 1 / Part 2 / franchise, net / gross, budget / collection distinct (rules 13, 14, 46).
@@ -2116,6 +2119,12 @@ def style_problems(inp: dict, article: dict, ctx: dict | None = None) -> list[st
     attribution = len(re.findall(r"\b(according to|quoted in|attributed to|cited by|citing|reported by|lists it|"
                                  r"marks it|labels? it|categori[sz]es it)\b", body, re.I))
     total = sum(mentions.values())
+    named = pair_version.outlet_mentions(body + " " + " ".join(str(f.get("answer", "")) for f in article.get("faqs") or []),
+                                         pair_version.outlets_for(ctx.get("hosts") or []))
+    if named:
+        probs.append(f"Websites / outlets are named ({', '.join(named)}) - never name other websites; write "
+                     "'according to reports' and state the facts directly.")
+    probs += pair_version.title_problems(article, inp.get("keyword") or "", pair_version.outlets_for(ctx.get("hosts") or []))
     if total > 4 or attribution > 4:
         top = max(mentions, key=mentions.get) if mentions else ""
         probs.append(f"Sources are named {max(total, attribution)} times (e.g. '{top}') - name outlets at most 2-3 "
@@ -2379,7 +2388,8 @@ STYLE_RULES = """MANDATORY ARTICLE STRUCTURE - rules.md sections 21-23 and C7 (c
 9. CLOSING: the last H2 is a short wrap-up (2-4 sentences: the main takeaway, what happens next or what is still unconfirmed) with a heading that fits the story - "Final Verdict" (trailers, reviews, films), "What's Next for <name>?", "The Road Ahead" - or "Conclusion" only when nothing else fits. No recap of every fact, no new claims.
 10. FAQs: 4-6 genuinely useful questions (in "faqs", not in the body). Each answer 1-2 short paragraphs (max ~45 words each), not copied from the body, no repeated answers.
 11. DEPTH: for list/ranking topics give EVERY item its own H3 with 2-3 short paragraphs (what it is, who is behind it, why it stood out / what readers should know). For other topics, cover every sub-question a reader would have. Reach the target length with substance.
-12. TALK ABOUT THE TOPIC, NOT THE SOURCE: name outlets at most 2-3 times in the WHOLE article; state facts directly. Never describe how a source "frames", "presents", "lists", "labels" or "marks" things, never write about "this recap/list/ranking" or "the evidence" as the subject. Never tell readers what could not be found or why the list is short.
+12. TALK ABOUT THE TOPIC, NOT THE SOURCE: NEVER name websites, newspapers, channels or agencies (BBC, Indian Express, Pinkvilla, PTI...) - write "according to reports"; state facts directly. Never describe how a source "frames", "presents", "lists", "labels" or "marks" things, never write about "this recap/list/ranking" or "the evidence" as the subject. Never tell readers what could not be found or why the list is short.
+17. TITLES THAT KEEP THEIR PROMISE: in the H1, meta title, meta description, keywords and slug use the words readers search (related searches) that THIS article answers - never words for things it does not have (video, photos, pics, watch, live, download, full episode) unless they are in the primary keyword.
 14. MONEY: always in crore / lakh the Indian way - "₹38.08 crore", "₹45 lakh", "₹1,347.9 crore" - never full rupee figures like ₹38,07,50,000. Say net / gross and India / worldwide where it matters.
 13. NO LINKS, IMAGES OR EMBEDS: no source links, no internal links, no bare URLs, no images, no tweet / video embeds and no "Also Read" lines. Our editors add internal links, images and embeds by hand."""
 
@@ -2440,8 +2450,10 @@ def allowed_links(sheet: dict, sources: list[dict], lookup: dict | None) -> tupl
     return ("\n".join(rows) or "(none - do not add links)"), urls
 
 
-def style_block(sheet: dict, sources: list[dict], lookup: dict | None) -> str:
-    return STYLE_RULES          # no links in the body any more (editors add internal links by hand)
+def style_block(sheet: dict, sources: list[dict], lookup: dict | None, language: str = "") -> str:
+    # no links in the body any more (editors add internal links by hand); Hindi articles also get the house Hindi style
+    hindi = str(language or "").strip().lower() in {"hindi", "hi", "हिंदी", "हिन्दी"}
+    return STYLE_RULES + ("\n18. " + pair_version.HINDI_STYLE if hindi else "")
 
 
 def top_excerpts(sheet: dict, sources: list[dict]) -> str:
@@ -2467,7 +2479,7 @@ async def write_article(inp: dict, analysis: dict, sheet: dict, sources: list[di
         criteria=dumps(analysis.get("criteria", [])), entities=", ".join(map(str, analysis.get("entities", [])[:40])) or "(none)",
         gaps=dumps(analysis.get("content_gaps", [])[:10]),
         brief=dumps(sheet_for_writer(sheet, lookup)), excerpts=top_excerpts(sheet, sources),
-        style=style_block(sheet, sources, lookup),
+        style=style_block(sheet, sources, lookup, inp["language"]),
         samples=house_samples(inp),
         related=", ".join(inp.get("related_searches") or []) or "(none)",
     )
@@ -2668,7 +2680,7 @@ async def revise_article(inp: dict, article: dict, analysis: dict, sheet: dict, 
                   language=inp["language"], word_count=inp["word_count"], word_min=inp["word_min"], word_max=inp["word_max"], content_type_guide=type_guide(inp),
                   instructions=inp["instructions"] or "(none)",
                   brief=dumps(sheet_for_writer(sheet, lookup)), problems="\n".join(problems) or "(none)",
-                  style=style_block(sheet, [], lookup),
+                  style=style_block(sheet, [], lookup, inp["language"]),
                   article=dumps({k: article.get(k) for k in ("h1", "meta_title", "meta_description", "slug", "keywords",
                                                              "search_intent", "content_markdown", "faqs", "editor_notes")}))
     revised = await ask("rewrite", prompt, models=await writer_models(), temperature=0.4, effort="low", max_tokens=24000,
@@ -3015,6 +3027,7 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         _, link_urls = allowed_links(sheet, sources, lookup)
         research_text = " ".join(str(x.get("text") or "") for x in lookup.values())
         style_ctx = {"items": len(sheet.get("items") or []),
+                     "hosts": sorted({str(x.get("host") or "") for x in lookup.values()}),
                      "source_text": " ".join(str(x.get("text") or "") for x in lookup.values())[:120000],
                      "outlets": sorted({h.split(".")[-2] for h in (str(x.get("host") or "") for x in lookup.values())
                                         if h.count(".") >= 1 and len(h.split(".")[-2]) >= 4})}
@@ -3097,6 +3110,14 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         seo_status = final_check.get("seo_audit_status") or ("Needs Review" if final_check.get("seo_failed") else "Passed")
         clean_style(article, link_urls, inp.get("_list_count"))
         article["content_markdown"], dropped = strip_process_sentences(article.get("content_markdown", ""))
+        # editors' rules: no website / outlet names anywhere, no promise words (video, photos...) in titles / slug
+        outlets = pair_version.outlets_for(style_ctx["hosts"])
+        article["content_markdown"] = pair_version.remove_outlets(article["content_markdown"], outlets)
+        for f in article.get("faqs") or []:
+            f["answer"] = plain_text(pair_version.remove_outlets(str(f.get("answer", "")), outlets))
+        titles_fixed = pair_version.fix_titles(article, inp["keyword"], outlets)
+        if titles_fixed:
+            report["titles_fixed"] = titles_fixed
         if dropped:
             report["process_sentences_removed"] = dropped
         final_audit = rule_audit(inp, article)
@@ -3182,6 +3203,8 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         line3 = (f"Rule audit: {final_audit['passed']}/{final_audit['total']} checks passed"
                  + (" · " + " · ".join(failing[:3]) if failing else ""))
         notes = [line1, line2, line3[:300]]
+        if report.get("titles_fixed"):
+            notes.append(f"TITLES: promise words / website names removed from {', '.join(report['titles_fixed'])} - check the wording.")
         if inp.get("_partial_note"):
             notes.insert(0, inp["_partial_note"][:500])
             lines.insert(0, inp["_partial_note"])
@@ -3222,6 +3245,21 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
             # visuals of THIS news only: 16:9 thumbnails of official YouTube videos about it (Strapi adds them)
             "news_images": photos,
         }
+        # the other language's version (English <-> Hindi) from the same research - Strapi saves it as a second article
+        if inp.get("pair"):
+            target = pair_version.other_language(inp["language"])
+            related = await related_in(inp, target)
+            pair, pair_notes = await pair_version.make_pair(inp, analysis, sheet, lookup, article, cms, related,
+                                                            style_ctx["hosts"])
+            report["pair"] = {"language": target, "related_searches": related, "notes": pair_notes,
+                              "result": pair and {k: pair.get(k) for k in ("h1", "slug", "meta_title")}}
+            response["pair_notes"] = pair_notes
+            if pair:
+                pair.update(sources=final_sources, news_images=photos,
+                            editor_notes="\n".join(pair_notes + notes)[:8000])
+                response["pair"] = pair
+            log.info("[ai-writer] %s version: %s", target, pair["h1"] if pair else "failed")
+            elapsed = time.monotonic() - started
         report.update(result=response, seconds=round(elapsed))
         save_report(report)
         return response
@@ -3230,6 +3268,20 @@ async def ai_article_writer(request: Request, x_ai_writer_secret: str = Header(d
         report["error"] = str(e)[:1000]
         save_report(report)
         return JSONResponse(explain_error(e), status_code=502)
+
+
+async def related_in(inp: dict, language: str) -> list[str]:
+    """Google related searches / People also ask in the other language (one extra search) - CTR keywords for the
+    second-language version."""
+    try:
+        other = {**inp, "hl": HL_CODES.get(language.lower(), "en"), "language": language}
+        SEARCH_STATE["bonus"] = SEARCH_STATE.get("bonus", 0) + 1
+        async with httpx.AsyncClient() as client:
+            res = await serp_search(client, {"q": inp["topic"], "tbs": "", "news": False}, other)
+        return related_terms([res], inp["keyword"])
+    except Exception as e:  # noqa: BLE001
+        log.warning("[ai-writer] related searches in %s failed: %s", language, str(e)[:150])
+        return []
 
 
 async def official_embed(inp: dict, article: dict, searches: list[dict], tags: list[str]) -> tuple:
