@@ -158,7 +158,7 @@ const uploadFromUrl = async (strapi: any, url: string, name: string, aspect?: nu
   }
 };
 
-const uploadMany = async (strapi: any, jobs: { url: string; name: string; aspect?: number; field?: string }[], notes: string[]) => {
+export const uploadMany = async (strapi: any, jobs: { url: string; name: string; aspect?: number; field?: string }[], notes: string[]) => {
   const out: (number | null)[] = new Array(jobs.length).fill(null);
   let next = 0;
   const worker = async () => {
@@ -179,7 +179,7 @@ const uploadMany = async (strapi: any, jobs: { url: string; name: string; aspect
 
 // ---- lookup records (genre, language, release year, age rating) -------------
 
-const findOrCreate = async (strapi: any, uid: string, field: string, value: string, created: string[]) => {
+export const findOrCreate = async (strapi: any, uid: string, field: string, value: string, created: string[]) => {
   const name = String(value || '').trim();
   if (!name) return null;
   const filters = { [field]: { $eqi: name } };

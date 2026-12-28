@@ -129,6 +129,9 @@ from movie import router as movie_router  # noqa: E402
 import social_embed  # noqa: E402
 import pair_version  # noqa: E402
 app.include_router(movie_router)
+# Song automation (song.py): POST /song-writer
+from song import router as song_router  # noqa: E402
+app.include_router(song_router)
 
 class WriterError(Exception):
     """An error with a message meant for the Strapi admin."""

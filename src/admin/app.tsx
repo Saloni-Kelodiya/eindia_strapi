@@ -1,6 +1,6 @@
 import type { StrapiApp } from '@strapi/strapi/admin';
 // Each automation has its own sidebar icon (Feather belongs to the Content Manager).
-import { Crown, Pencil, Play, User } from '@strapi/icons';
+import { Crown, MusicNotes, Pencil, Play, User } from '@strapi/icons';
 
 export default {
   config: {
@@ -40,6 +40,15 @@ export default {
       icon: Crown,
       intlLabel: { id: 'movie-awards.menu', defaultMessage: 'Movie Awards' },
       Component: () => import('./pages/MovieAwards'),
+      permissions: [],
+    });
+
+    // Song automation: title / YouTube link → verified credits + page text → Song draft
+    app.addMenuLink({
+      to: 'song-writer',
+      icon: MusicNotes,
+      intlLabel: { id: 'song-writer.menu', defaultMessage: 'Song Automation' },
+      Component: () => import('./pages/SongWriter'),
       permissions: [],
     });
   },

@@ -2,6 +2,7 @@ import type { Core } from '@strapi/strapi';
 import { registerAiWriter } from './api/ai-article/ai-writer';
 import { registerCelebrityWriter } from './api/celebrities-profile/admin-routes';
 import { registerMovieAwards, registerMovieWriter } from './api/movie/admin-routes';
+import { registerSongWriter } from './api/song/admin-routes';
 import { startAiWriter, stopAiWriter } from './ai-writer-process';
 import { fillWebStoryFromUrl, WEB_STORY_UID } from './utils/webStoryFetch';
 import * as fs from 'fs';
@@ -71,6 +72,7 @@ export default {
   registerCelebrityWriter(strapi); // Admin → Celebrity Profiles
   registerMovieAwards(strapi);     // Admin → Movie Awards
   registerMovieWriter(strapi);     // Admin → Movie Automation
+  registerSongWriter(strapi);      // Admin → Song Automation
 
   // ─── 2. SOCKET LOGIC ────────────────────────────────────────────────────
   strapi.server.use(async (ctx, next) => {
