@@ -1068,7 +1068,9 @@ def snippet_source(responses: list[dict], keyword: str) -> dict | None:
     return {"title": f"Google search results for \"{keyword}\" (titles and snippets)", "host": "google.com",
             "url": "https://www.google.com/search?q=" + re.sub(r"\s+", "+", keyword.strip()),
             "text": "Search result snippets (short extracts shown by Google; each line names its site):\n"
-                    + "\n".join(lines[:25]), "published": None, "updated": None, "snippets": True}
+                    + "\n".join(lines[:25]), "published": None, "updated": None, "snippets": True,
+            # every source needs the same keys as a read page (source_block reads snippet / date)
+            "snippet": "Titles and snippets of the Google results (not a page that was read)", "date": ""}
 
 
 async def too_few_pages_rescue(client: httpx.AsyncClient, inp: dict, searches: list[dict], sources: list[dict],
@@ -1104,13 +1106,14 @@ async def too_few_pages_rescue(client: httpx.AsyncClient, inp: dict, searches: l
 
 
 def source_block(s: dict) -> str:
+    """One source for the AI prompts. Uses .get() so a source with a missing key never stops the article."""
     dates = f"published {s.get('published') or 'unknown'}"
     if s.get("updated"):
         dates += f", updated {s['updated']}"
     if s.get("date"):
         dates += f", Google shows: {s['date']}"
-    return (f"[{s['id']}] {s['title']}\nSITE: {s['host']}\nURL: {s['url']}\nDATES: {dates}\n"
-            f"SNIPPET: {s['snippet']}\nCONTENT:\n{s['text']}")
+    return (f"[{s.get('id', '')}] {s.get('title', '')}\nSITE: {s.get('host', '')}\nURL: {s.get('url', '')}\nDATES: {dates}\n"
+            f"SNIPPET: {s.get('snippet', '')}\nCONTENT:\n{s.get('text', '')}")
 
 
 # --------------------------------------------------------------------------
@@ -1226,7 +1229,7 @@ def evidence_block(evidence: list[dict]) -> str:
             dates = f"published {h.get('published') or 'unknown'}"
             if h.get("date"):
                 dates += f", Google shows: {h['date']}"
-            lines.append(f"- {tag} {h['title']} | {h['host']} | {dates}\n  SNIPPET: {h['snippet']}")
+            lines.append(f"- {tag} {h.get('title', '')} | {h.get('host', '')} | {dates}\n  SNIPPET: {h.get('snippet', '')}")
             if h.get("id") and h.get("text") and not h["text"].startswith("(page"):
                 lines.append(f"  PAGE EXCERPT: {h['text'][:3500]}")
         out.append("\n".join(lines))
