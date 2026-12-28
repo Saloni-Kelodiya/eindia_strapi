@@ -130,6 +130,8 @@ verified, fact-check and SEO audit status). The full research metadata is in `ru
   `Title - Film`, `Title - Singer` or a YouTube link.
 - Sources: iTunes Search API (no key), the Wikipedia song / film page (track listing), YouTube oEmbed, and at most 4 web
   searches (credits, video, then Spotify / JioSaavn / Gaana links; Apple Music comes from iTunes). AI fills only gaps; a name that no source contains is dropped. Lyrics are never quoted.
+- Body = the format of the live song pages: 70-130 words, plain paragraphs, no headings, song and film / album in bold.
+  `house_body` enforces it in both languages, so asking for headings in the instructions has no effect.
 - Uses the keys the other automations already use: `OPENAI_API_KEY`, `SERPER_API_KEY` / `SERPAPI_KEYS`, `AI_WRITER_SECRET`.
 - `song_singer` = who sings; `song_artists` = composer, then lyricist. The category is linked only when clear (Bollywood...);
   trending and author are left to the editor. Genres come from the ones Strapi already has.
