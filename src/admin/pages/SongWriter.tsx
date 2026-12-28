@@ -9,8 +9,6 @@ import {
   Field,
   Flex,
   Loader,
-  SingleSelect,
-  SingleSelectOption,
   Table,
   Tbody,
   Td,
@@ -31,9 +29,20 @@ type Draft = {
   publishedAt?: string | null;
 };
 
+type Entry = {
+  language: 'en' | 'hi';
+  documentId?: string;
+  title?: string;
+  album?: string | null;
+  action?: string;
+  filled?: string[];
+  notes?: string[];
+  error?: string;
+};
+
 type Run =
   | { input: string; state: 'waiting' | 'running' }
-  | { input: string; state: 'done'; documentId: string; name: string; action: string; source?: string; filled: string[]; notes: string[] }
+  | { input: string; state: 'done'; source?: string; entries: Entry[] }
   | { input: string; state: 'error'; error: string };
 
 // Strapi errors come back as { error: { status, name, message, details } }; our own routes send
@@ -54,7 +63,6 @@ const CONTENT_MANAGER = '/admin/content-manager/collection-types/api::song.song'
 const SongWriter = () => {
   const { get, post } = useFetchClient();
   const [inputs, setInputs] = useState('');
-  const [language, setLanguage] = useState('en');
   const [instructions, setInstructions] = useState('');
   const [overwrite, setOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -100,13 +108,11 @@ const SongWriter = () => {
       try {
         const { data } = await post<any>('/song-writer/generate', {
           name: list[i],
-          language,
           instructions: instructions.trim(),
           overwrite,
         });
         setRuns((cur) => cur.map((r, k) => (k === i
-          ? { input: r.input, state: 'done', documentId: data.documentId, name: data.album ? `${data.title} (${data.album})` : data.title, action: data.action, source: data.source,
-              filled: data.filled || [], notes: data.notes || [] }
+          ? { input: r.input, state: 'done', source: data.source, entries: data.entries || [] }
           : r)));
       } catch (e: any) {
         const error = errorText(e, 'Generation failed.');
@@ -122,7 +128,7 @@ const SongWriter = () => {
       <Page.Title>Song Automation</Page.Title>
       <Layouts.Header
         title="Song Automation"
-        subtitle="Enter song names, one per line. Add the film or singer when a title is common (Kesariya - Brahmastra), or paste the YouTube link. Credits come from iTunes, Wikipedia and web pages; singers, composers, album, date, duration, YouTube link, thumbnail and page text are saved as a draft (an existing song is updated). Review, then publish."
+        subtitle="Enter song names, one per line. Each song is researched once and saved as two drafts: English (en) and Hindi (hi). Add the film or singer when a title is common (Kesariya - Brahmastra), or paste the YouTube link. Credits come from iTunes, Wikipedia and web pages; singers, composers, album, date, duration, YouTube link, thumbnail and page text are filled (existing songs are updated). Review, then publish both."
       />
       <Layouts.Content>
         <Box padding={6} background="neutral0" shadow="filterShadow" hasRadius>
@@ -135,13 +141,6 @@ const SongWriter = () => {
                 placeholder={'Kesariya - Brahmastra\nTum Hi Ho - Arijit Singh\nhttps://www.youtube.com/watch?v=…'}
                 value={inputs}
                 onChange={(e: any) => setInputs(e.target.value)}/>
-              </Field.Root>
-              <Field.Root name="lang">
-                <Field.Label>Content language (title, body, names)</Field.Label>
-                <SingleSelect value={language} onChange={(value: string | number) => setLanguage(String(value))}>
-                <SingleSelectOption value="en">English (en)</SingleSelectOption>
-                <SingleSelectOption value="hi">Hindi (hi)</SingleSelectOption>
-              </SingleSelect>
               </Field.Root>
               <Field.Root name="Editor notes (optional)">
                 <Field.Label>Editor notes (optional)</Field.Label>
@@ -156,7 +155,7 @@ const SongWriter = () => {
               </Checkbox>
               <Flex>
                 <Button type="submit" loading={busy} disabled={busy || lines.length === 0}>
-                  {lines.length > 1 ? `Research ${lines.length} songs` : 'Research and save draft'}
+                  {lines.length > 1 ? `Research ${lines.length} songs` : 'Research and save English + Hindi drafts'}
                 </Button>
               </Flex>
             </Flex>
@@ -171,28 +170,35 @@ const SongWriter = () => {
                     {r.state === 'waiting' && <Typography textColor="neutral500">waiting</Typography>}
                     {r.state === 'running' && <Loader small>Researching…</Loader>}
                     {r.state === 'error' && <Typography textColor="danger600">{r.error}</Typography>}
-                    {r.state === 'done' && (
-                      <>
-                        <Badge variant="success">{r.action === 'created' ? 'Draft created' : 'Draft updated'}</Badge>
-                        {r.source && <Badge>{r.source}</Badge>}
-                        <a href={`${CONTENT_MANAGER}/${r.documentId}`}>
-                          <Typography textColor="primary600">Open {r.name}</Typography>
-                        </a>
-                      </>
-                    )}
+                    {r.state === 'done' && r.source && <Badge>{r.source}</Badge>}
                   </Flex>
-                  {r.state === 'done' && (
-                    <Box paddingTop={1}>
-                      <Typography variant="pi" textColor="neutral600" tag="p">
-                        Filled: {r.filled.join(', ') || 'nothing new'}
-                      </Typography>
-                      {r.notes.map((note) => (
+                  {r.state === 'done' && r.entries.map((e) => (
+                    <Box key={e.language} paddingTop={2} paddingLeft={4}>
+                      <Flex gap={3} alignItems="center">
+                        <Typography fontWeight="semiBold">{e.language === 'hi' ? 'Hindi' : 'English'}</Typography>
+                        {e.error ? (
+                          <Typography textColor="danger600">{e.error}</Typography>
+                        ) : (
+                          <>
+                            <Badge variant="success">{e.action === 'created' ? 'Draft created' : 'Draft updated'}</Badge>
+                            <a href={`${CONTENT_MANAGER}/${e.documentId}`}>
+                              <Typography textColor="primary600">Open {e.album ? `${e.title} (${e.album})` : e.title}</Typography>
+                            </a>
+                          </>
+                        )}
+                      </Flex>
+                      {!e.error && (
+                        <Typography variant="pi" textColor="neutral600" tag="p">
+                          Filled: {(e.filled || []).join(', ') || 'nothing new'}
+                        </Typography>
+                      )}
+                      {(e.notes || []).map((note) => (
                         <Typography key={note} variant="pi" textColor="neutral600" tag="p">
                           • {note}
                         </Typography>
                       ))}
                     </Box>
-                  )}
+                  ))}
                 </Box>
               ))}
             </Box>

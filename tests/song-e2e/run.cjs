@@ -10,7 +10,7 @@ let writer = {};
 const calls = [];
 const result = (over = {}, fields = {}) => ({
   ok: true, album_en: 'Test Film', category: 'Bollywood',
-  platforms: [{ name: 'Youtube', url: 'https://www.youtube.com/watch?v=officialAAA' }, { name: 'Spotify', url: 'https://open.spotify.com/track/a' }], thumbnail_url: 'https://img.test/t.jpg',
+  platforms: [{ name: 'YouTube', url: 'https://www.youtube.com/watch?v=officialAAA' }, { name: 'Spotify', url: 'https://open.spotify.com/track/a' }], thumbnail_url: 'https://img.test/t.jpg',
   singers: [{ name: 'Voice One', name_en: 'Voice One' }, { name: 'Voice Two', name_en: 'Voice Two' }],
   artists: [{ name: 'Tune Maker', name_en: 'Tune Maker' }], genres: ['Romantic'], languages: ['Hindi'],
   notes: [], report: { source: 'iTunes', sources: [], seconds: 1 }, ...over,
@@ -22,12 +22,13 @@ const result = (over = {}, fields = {}) => ({
   const jpg = await sharp({ create: { width: 160, height: 90, channels: 3, background: '#33c' } }).jpeg().toBuffer();
   global.fetch = async (input, init) => {
     const u = String(input?.url || input);
-    if (u.includes('/song-writer')) { calls.push(JSON.parse(init.body)); return Response.json(writer, { status: writer.ok ? 200 : 404 }); }
+    if (u.includes('/song-writer')) { calls.push(JSON.parse(init.body)); return Response.json(writer.ok && !writer.versions ? { ok: true, versions: [writer] } : writer, { status: writer.ok ? 200 : 404 }); }
     if (u.startsWith('https://img.test/')) return new Response(jpg, { headers: { 'content-type': 'image/jpeg' } });
     return new Response('{}', { status: 404 });
   };
   const app = await createStrapi(await compileStrapi()).load();
-  const { generateSongDraft } = require(root + '/dist/src/api/song/services/ai-song.js');
+  const service = require(root + '/dist/src/api/song/services/ai-song.js');
+  const generateSongDraft = async (...a) => (await service.generateSongDraft(...a)).entries[0];
   const docs = strapi.documents('api::song.song');
   const celebs = strapi.documents('api::celebrities-profile.celebrities-profile');
   await celebs.create({ data: { name: 'Voice One', Slug: 'voice-one', language: 'en' } });
@@ -45,8 +46,7 @@ const result = (over = {}, fields = {}) => ({
   assert.deepEqual([s.title, s.slug, s.album, s.duration, s.releaseDate, s.language, s.publishedAt],
     ['Test Song', 'test-song', 'Test Film', '4.28', '2022-07-17', 'en', null]);
   assert.ok(s.thumbnail && s.body.length >= 120);
-  assert.deepEqual([s.Platform[0].name, s.Platform[0].url], ['YouTube', writer.platforms[0].url]);
-  assert.ok(s.Platform.length === 1 && r1.notes.some((n) => n.includes('Spotify')));   // not in this repo's Platform list
+  assert.deepEqual(s.Platform.map((p) => [p.name, p.icon]), [['YouTube', 'youtube'], ['Spotify', 'Spotify']]);
   assert.deepEqual(s.categories.map((c) => c.name), ['Bollywood']);
   assert.deepEqual(calls[0].genres, ['Romantic']);
   assert.deepEqual([s.music_genres.map((g) => g.name), s.song_language.map((l) => l.language)], [['Romantic'], ['Hindi']]);
@@ -60,6 +60,19 @@ const result = (over = {}, fields = {}) => ({
   assert.deepEqual([r2.documentId, r2.action, r2.filled, (await load(r1.documentId)).duration], [r1.documentId, 'updated', [], '4.30']);
   await generateSongDraft(strapi, { name: 'Test Song', overwrite: true });
   assert.equal((await load(r1.documentId)).duration, '9.09');
+  // Links found later are added; the editor's own link (typed only as icon text) stays, and no row is lost on overwrite.
+  await docs.update({ documentId: r1.documentId, data: { Platform: [{ icon: 'youtube', url: 'https://youtu.be/editorsPick' }] } });
+  const all = ['YouTube', 'Spotify', 'Apple Music', 'Jiosaavn', 'Gaana'].map((name) => ({ name, url: `https://${{ YouTube: 'www.youtube.com', Spotify: 'open.spotify.com', 'Apple Music': 'music.apple.com', Jiosaavn: 'www.jiosaavn.com', Gaana: 'gaana.com' }[name]}/x` }));
+  writer = result({ platforms: all });
+  assert.deepEqual((await generateSongDraft(strapi, { name: 'Test Song' })).filled, ['Platform']);
+  s = await load(r1.documentId);
+  assert.deepEqual(s.Platform.map((p) => p.icon), ['youtube', 'Spotify', 'Apple Music', 'Jiosaavn', 'Gaana']);
+  assert.equal(s.Platform[0].url, 'https://youtu.be/editorsPick');
+  assert.deepEqual((await generateSongDraft(strapi, { name: 'Test Song' })).filled, []);
+  writer = result({ platforms: all.slice(0, 1) }, { duration: '9.09' });
+  await generateSongDraft(strapi, { name: 'Test Song', overwrite: true });
+  s = await load(r1.documentId);
+  assert.deepEqual([s.Platform.length, s.Platform[0].url], [5, all[0].url]);
   console.log('2 re-run keeps editor values, overwrite replaces them OK');
 
   await docs.publish({ documentId: r1.documentId });
@@ -80,6 +93,30 @@ const result = (over = {}, fields = {}) => ({
   assert.equal((await generateSongDraft(strapi, { name: 'Test Song', language: 'hi' })).documentId, r5.documentId);
   assert.equal(calls.at(-1).language, 'hi');
   console.log('5 Hindi entry OK');
+
+  // One call, two entries: the same song in both languages, sharing one thumbnail file.
+  const files = () => strapi.db.query('plugin::upload.file').count();
+  const [before, asked] = [await files(), calls.length];
+  const pair = () => ({ ok: true, versions: [
+    result({}, { title: 'Pair Song', title_en: 'Pair Song' }),
+    result({ singers: [{ name: 'वॉयस वन', name_en: 'Voice One' }] }, { title: 'पेयर सॉन्ग', title_en: 'Pair Song', album: 'टेस्ट फिल्म', language: 'hi' })] });
+  writer = pair();
+  const both = await service.generateSongDraft(strapi, { name: 'Pair Song' });
+  assert.deepEqual(both.entries.map((e) => [e.language, e.action, e.title]), [['en', 'created', 'Pair Song'], ['hi', 'created', 'पेयर सॉन्ग']]);
+  const [en, hi] = await Promise.all(both.entries.map((e) => load(e.documentId)));
+  assert.deepEqual([en.language, en.slug, hi.language, hi.slug], ['en', 'pair-song', 'hi', 'pair-song-hindi']);
+  assert.ok(en.thumbnail.id === hi.thumbnail.id && (await files()) === before + 1 && calls.length === asked + 1);
+  const again = await service.generateSongDraft(strapi, { name: 'Pair Song' });
+  assert.deepEqual(again.entries.map((e) => [e.documentId, e.action]), both.entries.map((e) => [e.documentId, 'updated']));
+  // Only the English entry exists (made before this change): the Hindi one is added next to it.
+  await docs.delete({ documentId: hi.documentId });
+  assert.deepEqual((await service.generateSongDraft(strapi, { name: 'Pair Song' })).entries.map((e) => e.action), ['updated', 'created']);
+  // One language cannot be saved: the other one still is, and the error is shown.
+  writer = pair(); writer.versions[0].fields.title = 'Half Song'; writer.versions[0].fields.title_en = 'Half Song';
+  writer.versions[1].fields = { ...writer.versions[1].fields, title_en: 'Half Song', title: 'हाफ', releaseDate: 'not a date' };
+  const half = await service.generateSongDraft(strapi, { name: 'Half Song' });
+  assert.ok(half.entries[0].documentId && /Not saved/.test(half.entries[1].error));
+  console.log('5b one search, English + Hindi entries OK');
 
   // A song an editor typed with only a title is filled, not duplicated; missing data does not block the draft.
   const typed = await docs.create({ data: { title: 'Typed Song' } });

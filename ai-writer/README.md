@@ -125,10 +125,11 @@ verified, fact-check and SEO audit status). The full research metadata is in `ru
   trigger the rewrite), and a "Rule audit: X/14" line in the editor notes.
 
 ## Song automation (`song.py`, Strapi admin → Song Automation)
-- `POST /song-writer` (same secret header), body `{ "name", "language": "en" | "hi", "instructions" }`. `name` is a title,
+- `POST /song-writer` (same secret header), body `{ "name", "language", "instructions" }`. It researches the
+  song once and returns an English and a Hindi version (`language: "en"` or `"hi"` returns only that one). `name` is a title,
   `Title - Film`, `Title - Singer` or a YouTube link.
-- Sources: iTunes Search API (no key), the Wikipedia song / film page (track listing), YouTube oEmbed, and at most 2 web
-  searches. AI fills only gaps; a name that no source contains is dropped. Lyrics are never quoted.
+- Sources: iTunes Search API (no key), the Wikipedia song / film page (track listing), YouTube oEmbed, and at most 4 web
+  searches (credits, video, then Spotify / JioSaavn / Gaana links; Apple Music comes from iTunes). AI fills only gaps; a name that no source contains is dropped. Lyrics are never quoted.
 - Uses the keys the other automations already use: `OPENAI_API_KEY`, `SERPER_API_KEY` / `SERPAPI_KEYS`, `AI_WRITER_SECRET`.
 - `song_singer` = who sings; `song_artists` = composer, then lyricist. The category is linked only when clear (Bollywood...);
   trending and author are left to the editor. Genres come from the ones Strapi already has.
