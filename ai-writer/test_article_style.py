@@ -69,4 +69,13 @@ merged, readable, extra = _aio.run(main.too_few_pages_rescue(None, inp, [], srcs
 assert calls[0] == "yung dsa bigg boss 20" and "who is Yung DSA" in calls, calls      # related search with context first
 assert readable == 1 and any(x.get("snippets") for x in merged) and merged[0]["id"] == "S1", merged
 assert "Bigg Boss 20" in next(x for x in merged if x.get("snippets"))["text"]
+# the Google-snippets source must work everywhere a read page works (KeyError 'snippet' broke articles, Dec 28)
+snip = main.snippet_source([{"organic_results": [{"title": f"T{i}", "link": f"https://site{i}.com/a", "snippet": f"fact {i}"} for i in range(6)]}], "kw")
+snip["id"] = "S9"
+block = main.source_block(snip)
+assert "[S9]" in block and "fact 3" in block and "SNIPPET:" in block, block
+assert main.source_block({"id": "S1", "title": "only a title"}).startswith("[S1] only a title")   # missing keys never crash
+main.top_excerpts({"top_sources": ["S9"]}, [snip])
+main.evidence_block([{"query": "q", "reason": "r", "claim_ids": [], "hits": [{"title": "t", "url": "u", "host": "h"}]}])
+
 print("ALL ARTICLE STYLE TESTS OK")
