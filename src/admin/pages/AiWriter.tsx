@@ -350,8 +350,9 @@ const Generator = () => {
                         checked={form.pair}
                         onCheckedChange={(v: boolean) => setForm((prev) => ({ ...prev, pair: !!v }))}
                       >
-                        {/^(hi|hindi)$/i.test(form.language.trim())
-                          ? 'Also write the English version (same research, own title, slug and keywords)'
+                        {/^(hi|hindi)$/i.test(form.language.trim()) ||
+                        (form.pair && /[\u0900-\u097F]/.test(`${form.keyword} ${form.h1}`))
+                          ? 'Also write the English version (same research, own title, slug and keywords) - Hindi keyword: the main article is Hindi'
                           : 'Also write the Hindi version (same research, own title, slug and keywords)'}
                       </Checkbox>
                     </Grid.Item>

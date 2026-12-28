@@ -1471,7 +1471,7 @@ Current date: $date (the current year is $year)
 Secondary keywords (use naturally where they fit): $secondary
 Related searches people make on Google (related searches + "People also ask"): $related
   -> use the ones the facts can answer, naturally: as a heading, inside the text or as an FAQ. Never force one in.
-Audience location: $location | Language: write everything in $language | Author: $author
+Audience location: $location | Language: write EVERYTHING (H1, titles, body, FAQs) in $language - even when the keyword or the optional H1 is in another language (then write a $language H1 with the same meaning) | Author: $author
 Search intent: $intent
 Content type: $content_type_guide
 Length: between $word_min and $word_max words (BINDING - the app rejects shorter articles). Reach it with real depth - context, background, explanation, comparisons and reader takeaways - never filler or repetition.
@@ -2174,6 +2174,13 @@ def style_problems(inp: dict, article: dict, ctx: dict | None = None) -> list[st
         probs.append(f"Tables without an introducing sentence: {'; '.join(sorted(set(bare_tables))[:3])} (rule 22.7).")
 
     levels = [len(m.group(1)) for m in re.finditer(r"(?m)^(#{1,6})\s", body)]
+    lang = str(inp.get("language") or "").strip().lower()
+    if lang in {"english", "en"}:
+        deva = len(re.findall(r"[\u0900-\u097f]+", body + " " + (article.get("h1") or "") + " " + (article.get("meta_title") or "")))
+        latin = len(re.findall(r"[A-Za-z]+", body))
+        if deva > max(3, 0.03 * latin):   # a Hindi song / film title or two is fine
+            probs.append("The article must be in ENGLISH: the H1, titles and body contain Hindi (Devanagari) text - write "
+                         "everything in English (a Hindi keyword or H1 is only the topic; translate it).")
     if any(l == 1 for l in levels):
         probs.append("There is an H1 inside the body - the H1 is a separate field (rule 23).")
     if any(b - a > 1 for a, b in zip([2] + levels, levels)):

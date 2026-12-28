@@ -78,4 +78,11 @@ assert main.source_block({"id": "S1", "title": "only a title"}).startswith("[S1]
 main.top_excerpts({"top_sources": ["S9"]}, [snip])
 main.evidence_block([{"query": "q", "reason": "r", "claim_ids": [], "hits": [{"title": "t", "url": "u", "host": "h"}]}])
 
+# an English article written in Hindi (Hindi keyword, language "English") is sent back
+hin = {"content_markdown": "सलमान खान की फिल्म का टीजर आया।\n\n## टीजर\n\nफैंस ने पसंद किया।", "h1": "सलमान खान की Monster का टीजर", "faqs": []}
+assert any("must be in ENGLISH" in p for p in main.style_problems({"keyword": "सलमान खान टीजर", "language": "English"}, hin, {}))
+assert not any("must be in ENGLISH" in p for p in main.style_problems({"keyword": "सलमान खान टीजर", "language": "Hindi"}, hin, {}))
+eng = {"content_markdown": "Salman Khan's Monster teaser is out.\n\n## Teaser\n\nFans loved the film Kick 2 (किक 2) look.", "h1": "Salman Khan's Monster Teaser", "faqs": []}
+assert not any("must be in ENGLISH" in p for p in main.style_problems({"keyword": "x", "language": "English"}, eng, {}))
+
 print("ALL ARTICLE STYLE TESTS OK")
