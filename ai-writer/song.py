@@ -55,7 +55,13 @@ LABELS = ("tseries", "zeemusic", "sonymusic", "saregama", "tips", "yrf", "erosno
           "jjustmusic", "warnermusic", "universalmusic", "vevo", "geetmp3", "junglee", "mangomusic", "anandaudio",
           "shemaroo", "ultrabollywood", "panoramamusic", "playdmf", "vyrl", "wavemusic")
 YOUTUBE_ID = re.compile(r"(?:youtube\.com/(?:watch\?(?:[^\s#]*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})", re.I)
-GENERIC_GENRES = {"music", "soundtrack", "worldwide", "indian"}
+# Genres are moods / styles on the site (a filter on the music pages), not iTunes' "Bollywood" or "Regional Indian".
+DEFAULT_GENRES = ("Romantic", "Dance", "Party Hits", "Pop", "Sad", "Hip Hop", "Devotional Pop")
+# iTunes genre or song language -> the site's category, which is part of the song page's address (/bollywood/music/...).
+CATEGORY = {"bollywood": "Bollywood", "tollywood": "Tollywood", "telugu": "Tollywood", "bhojpuri": "Bhojiwood", "english": "Hollywood"}
+STREAMING = {"Spotify": re.compile(r"^https?://open\.spotify\.com/(?:intl-\w+/)?track/\w+", re.I),
+             "Jiosaavn": re.compile(r"^https?://(?:www\.)?jiosaavn\.com/song/[^/?#]+/[^/?#]+", re.I),
+             "Gaana": re.compile(r"^https?://(?:www\.)?gaana\.com/song/[^/?#]+", re.I)}
 
 SYSTEM = ("You extract music facts for an Indian entertainment site. Use ONLY the sources given in the message. "
           "Never use your own memory. If a value is not written in the sources, leave it empty. Return JSON only.")
@@ -70,7 +76,7 @@ Return JSON with exactly these keys (empty string / empty list when the sources 
 {
  "album": "film or album name", "releaseDate": "YYYY-MM-DD", "duration": "m:ss",
  "singers": ["people who SING this song"], "composers": ["music by"], "lyricists": ["lyrics by"],
- "label": "music label", "languages": ["Hindi"], "genres": ["Romantic"]
+ "label": "music label", "languages": ["Hindi"]
 }
 Rules:
 - The sources may list many songs: use only the row / sentence about "__TITLE__".
@@ -95,7 +101,8 @@ __SOURCES__
 Return JSON:
 {
  "body": "Markdown, 250-500 words (shorter when there are few facts; never pad). Start with a 2-3 sentence introduction: song, film / album, singer, composer, release. Then use these ## headings, skipping any with no facts: About the Song, Singers and Music, Lyrics and Theme, Music Video, Release and Response. Short paragraphs, factual tone.",
- "metadescription": "130-155 characters, written to win the click on Google. Start with the song title; name the singer, film / album, composer, lyricist and release date you have. No quotes, emoji, hashtags, clickbait or Discover / Explore."
+ "metadescription": "130-155 characters, written to win the click on Google. Start with the song title; name the singer, film / album, composer, lyricist and release date you have. No quotes, emoji, hashtags, clickbait or Discover / Explore.",
+ "genres": ["1 or 2 that clearly fit the song's mood or style, ONLY from this list: __GENRES__. Empty list when unsure."]
 }
 __INSTRUCTIONS__"""
 
@@ -205,12 +212,22 @@ def pick_track(results: list[dict], title: str, hint: str, notes: list[str]) -> 
     return best
 
 
+async def get_retry(client: httpx.AsyncClient, url: str, waits: tuple = (4, 12), **kw: Any) -> httpx.Response:
+    """GET that waits and retries when the free API says "too many requests" (iTunes answers 403, Wikipedia 429)."""
+    for wait in (*waits, None):
+        r = await client.get(url, **kw)
+        if r.status_code not in (403, 429, 503) or wait is None:
+            return r
+        await asyncio.sleep(wait)
+    raise AssertionError
+
+
 async def itunes_song(client: httpx.AsyncClient, title: str, hint: str, notes: list[str]) -> dict:
     try:
-        r = await client.get(ITUNES, params={"term": f"{title} {hint}".strip(), "country": "IN", "media": "music",
+        r = await get_retry(client, ITUNES, params={"term": f"{title} {hint}".strip(), "country": "IN", "media": "music",
                                              "entity": "song", "limit": 50}, timeout=20)
         if r.status_code != 200:
-            raise RuntimeError(f"HTTP {r.status_code}")
+            raise RuntimeError("too many requests, try again in a minute" if r.status_code in (403, 429) else f"HTTP {r.status_code}")
         results = json.loads(r.text).get("results") or []
     except Exception as e:  # noqa: BLE001
         notes.append(f"CHECK iTunes not reachable ({cel._err(e)}): album, duration, date and cover come from other sources")
@@ -223,7 +240,7 @@ async def itunes_song(client: httpx.AsyncClient, title: str, hint: str, notes: l
     return {
         "title": t["_title"], "album": t["_album"], "duration": mmss(t.get("trackTimeMillis")),
         "releaseDate": cel._iso_date(str(t.get("releaseDate") or "")[:10]),
-        "genres": [genre] if genre and genre.lower() not in GENERIC_GENRES else [],
+        "store_genre": genre,
         "credited": split_names(t.get("artistName")),
         "cover_url": re.sub(r"/\d+x\d+bb\.", "/1200x1200bb.", art) if art else None,
         "url": t.get("trackViewUrl"),
@@ -281,18 +298,27 @@ def track_credits(wikitext: str, title: str) -> dict:
     return {}
 
 
+async def _wiki(client: httpx.AsyncClient, **params: Any) -> dict:
+    r = await get_retry(client, WIKI_API, params={"format": "json", "formatversion": 2, **params},
+                        headers=ma.WIKI_HEADERS, timeout=20)
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    return r.json()
+
+
 async def _page(client: httpx.AsyncClient, page: str, kind: str) -> dict:
-    wikitext = await ma._wikitext(client, page)
+    parsed = await _wiki(client, action="parse", page=page, prop="wikitext", redirects=1)
+    wikitext = (parsed.get("parse") or {}).get("wikitext") or ""
     if not wikitext:
         return {}
-    data = await ma._wiki(client, action="query", prop="extracts", explaintext=1, titles=page, redirects=1)
+    data = await _wiki(client, action="query", prop="extracts", explaintext=1, titles=page, redirects=1)
     pg = next(iter((data.get("query") or {}).get("pages") or []), {}) or {}
     return {"kind": kind, "title": page, "url": "https://en.wikipedia.org/wiki/" + page.replace(" ", "_"),
             "wikitext": wikitext, "text": _c(pg.get("extract"), 60000)}
 
 
 async def _find(client: httpx.AsyncClient, query: str, title: str, reject: str = r"$^") -> list[str]:
-    data = await ma._wiki(client, action="query", list="search", srsearch=query, srlimit=6)
+    data = await _wiki(client, action="query", list="search", srsearch=query, srlimit=6)
     hits = [h.get("title", "") for h in (data.get("query") or {}).get("search", [])]
     return [t for t in hits if norm(re.sub(r"\s*\(.*\)$", "", t)) == norm(title) and not re.search(reject, t, re.I)][:3]
 
@@ -387,6 +413,22 @@ async def pick_video(client: httpx.AsyncClient, hits: list[dict], title: str, pe
     return min(videos, key=rank) if videos else {}
 
 
+def streaming_links(hits: list[dict], title: str, where: str, people: list[str]) -> list[dict]:
+    """Spotify / JioSaavn / Gaana pages of this song from the search results (one each; other versions are skipped)."""
+    out: dict[str, str] = {}
+    keys = [norm(x) for x in [where, *people] if len(norm(x)) > 2]
+    for h in hits:
+        text = f"{h.get('title')} {h.get('snippet')}"
+        if norm(title) not in norm(h.get("title")) or VERSION_WORDS.search(str(h.get("title"))) \
+                or keys and not any(k in norm(text) for k in keys):
+            continue
+        for name, rx in STREAMING.items():
+            m = rx.match(str(h.get("url") or ""))
+            if m:
+                out.setdefault(name, m.group(0))
+    return [{"name": n, "url": u} for n, u in out.items()]
+
+
 async def thumbnail_for(client: httpx.AsyncClient, vid: str | None) -> str | None:
     if not vid:
         return None
@@ -401,7 +443,7 @@ async def thumbnail_for(client: httpx.AsyncClient, vid: str | None) -> str | Non
 # ---------------------------------------------------------------- AI gaps + text
 
 def missing_items(f: dict) -> list[str]:
-    return [k for k in ("album", "releaseDate", "duration", "singers", "composers", "lyricists", "label", "languages", "genres")
+    return [k for k in ("album", "releaseDate", "duration", "singers", "composers", "lyricists", "label", "languages")
             if not f.get(k)]
 
 
@@ -422,8 +464,6 @@ def apply_ai_facts(f: dict, ai: dict, source_text: str, notes: list[str]) -> dic
     for k in ("album", "label"):
         if not out.get(k):
             out[k] = known(ai.get(k))
-    if not out.get("genres"):
-        out["genres"] = [x for x in (known(v, 60) for v in (ai.get("genres") or [])) if x and x.lower() not in GENERIC_GENRES][:3]
     if not out.get("releaseDate"):
         out["releaseDate"] = cel._iso_date(ai.get("releaseDate"))
         if out["releaseDate"]:
@@ -445,7 +485,7 @@ def brief(f: dict) -> str:
     return json.dumps({k: v for k, v in keep.items() if v}, ensure_ascii=False)
 
 
-async def write_song(name: str, language: str, instructions: str = "") -> dict:
+async def write_song(name: str, language: str, instructions: str = "", genres: list[str] | None = None) -> dict:
     started = time.monotonic()
     notes: list[str] = []
     cel.PROBLEMS.clear()
@@ -499,11 +539,12 @@ async def write_song(name: str, language: str, instructions: str = "") -> dict:
             report["searches"] += 1
         if not video:
             video = await pick_video(client, hits, f["title"], people())
-        if not video and report["searches"] < MAX_SEARCHES:
-            more = await cel.search(client, _c(f"{f['title']} {where} official video song youtube"))
+        if report["searches"] < MAX_SEARCHES:
+            more = await cel.search(client, _c(f"{f['title']} {where} song youtube spotify jiosaavn gaana"))
             report["searches"] += 1
             hits += more
-            video = await pick_video(client, more, f["title"], people())
+            video = video or await pick_video(client, more, f["title"], people())
+        links = streaming_links(hits, f["title"], where, people())
         # Only pages about this song (title in the search result) are read.
         urls = list(dict.fromkeys(h["url"] for h in hits if h.get("url") and not cel._is_blocked(h["url"])
                                   and "wikipedia.org" not in h["url"]
@@ -515,7 +556,8 @@ async def write_song(name: str, language: str, instructions: str = "") -> dict:
             f["video"] = video
         if not report["source"]:
             if not sources and not video:
-                why = f" ({'; '.join(cel.PROBLEMS[:2])})" if cel.PROBLEMS else ""
+                down = [n.removeprefix("CHECK ").split("): ")[0] for n in notes if "not reachable" in n]
+                why = f" ({'; '.join([*down, *cel.PROBLEMS][:3])})" if down or cel.PROBLEMS else ""
                 return {"ok": False, "error": f"Song not found: \"{name}\"{why}. Try \"Title - Film\", \"Title - Singer\" or its YouTube link."}
             report["source"] = "Web" if sources else "YouTube"
 
@@ -545,11 +587,13 @@ async def write_song(name: str, language: str, instructions: str = "") -> dict:
         shown = {**f, "title": tr(f["title"]), "album": tr(f["album"]),
                  **{k: [tr(n) for n in f[k]] for k in ("singers", "composers", "lyricists", "credited")}}
 
-        # 5) AI pass 2: body and meta description
+        # 5) AI pass 2: body, meta description and genre (only one the site already has)
+        allowed = [_c(g, 60) for g in genres or [] if _c(g)] or list(DEFAULT_GENRES)
         content: dict = {}
         if cel.OPENAI_API_KEY:
             prompt = (CONTENT_PROMPT.replace("__TITLE__", shown["title"])
                       .replace("__LANGUAGE__", "Hindi (Devanagari script), headings too" if language == "hi" else "English")
+                      .replace("__GENRES__", ", ".join(allowed))
                       .replace("__FACTS__", brief(shown))
                       .replace("__SOURCES__", "\n\n".join(s["text"][:7000] for s in sources[:3]) or "(none)")
                       .replace("__INSTRUCTIONS__", f"Editor instructions: {instructions}" if instructions else ""))
@@ -562,6 +606,8 @@ async def write_song(name: str, language: str, instructions: str = "") -> dict:
         if body and len(body) < MIN_BODY_CHARS:
             notes.append("CHECK body was too short (under 120 characters) and was left empty")
             body = ""
+        picked = {norm(g) for g in content.get("genres") or [] if isinstance(g, str)}
+        f["genres"] = [g for g in allowed if norm(g) in picked][:2]
         thumb = await thumbnail_for(client, video.get("id"))
 
     def rows(names: list[str]) -> list[dict]:
@@ -577,7 +623,7 @@ async def write_song(name: str, language: str, instructions: str = "") -> dict:
     elif not artists:
         artists = [n for n in f["credited"] if norm(n) not in singer_keys]
     for k, label in (("singers", "singer"), ("composers", "music composer"), ("lyricists", "lyricist"),
-                     ("releaseDate", "release date"), ("duration", "duration"), ("languages", "song language")):
+                     ("releaseDate", "release date"), ("duration", "duration"), ("languages", "song language"), ("genres", "genre")):
         if not f.get(k):
             notes.append(f"MISSING {label}: not found in iTunes / Wikipedia / web pages")
     if not video:
@@ -585,17 +631,21 @@ async def write_song(name: str, language: str, instructions: str = "") -> dict:
     notes += [f"CHECK {p}" for p in cel.PROBLEMS]
     meta = seo_meta.choose(content.get("metadescription"), shown["title"], seo_meta.song_meta(shown, language),
                            seo_meta.SONG_INTENTS, language, notes)
+    category = next((CATEGORY[k] for k in (str(x).lower() for x in [f.get("store_genre"), *f["languages"][:1]]) if k in CATEGORY), None)
+    platforms = [{"name": "YouTube", "url": f"https://www.youtube.com/watch?v={video['id']}"}] if video else []
+    platforms += links + ([{"name": "Apple Music", "url": it["url"].split("&uo=")[0]}] if it.get("url") else [])
     report["sources"] += [s["url"] for s in sources]
     report["seconds"] = round(time.monotonic() - started, 1)
     return {
         "ok": True,
         "fields": {
             "title": shown["title"], "title_en": f["title"],       # title_en: slug and lookups only
-            "album": shown["album"] or None, "duration": f.get("duration"), "releaseDate": f.get("releaseDate"),
+            "album": shown["album"] or None, "releaseDate": f.get("releaseDate"),
+            "duration": (f.get("duration") or "").replace(":", ".") or None,      # the site shows 4.28, not 4:28
             "body": body or None, "metadescription": meta or None, "language": "hi" if language == "hi" else "en",
         },
         "album_en": f["album"] or None,
-        "youtube_url": f"https://www.youtube.com/watch?v={video['id']}" if video else None,
+        "platforms": platforms, "category": category,
         # The 16:9 video thumbnail first (the field is a thumbnail), else the square cover art.
         "thumbnail_url": thumb or f.get("cover_url"),
         "singers": rows(f["singers"]), "artists": rows(artists[:MAX_PEOPLE]),
@@ -614,7 +664,8 @@ async def song_writer(request: Request, x_ai_writer_secret: str = Header(default
         return JSONResponse({"ok": False, "error": "song title or YouTube link is required"}, status_code=400)
     language = "hi" if str(body.get("language") or "").lower() in ("hi", "hindi") else "en"
     try:
-        result = await asyncio.wait_for(write_song(name, language, str(body.get("instructions") or "")),
+        genres = body.get("genres") if isinstance(body.get("genres"), list) else None
+        result = await asyncio.wait_for(write_song(name, language, str(body.get("instructions") or ""), genres),
                                         timeout=TOTAL_BUDGET_SECONDS)
     except asyncio.TimeoutError:
         return JSONResponse({"ok": False, "error": "timed out"}, status_code=504)

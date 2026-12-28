@@ -41,6 +41,9 @@ def handler(request: httpx.Request) -> httpx.Response:
     host, p, q = u.host, u.path, dict(u.params)
     J = lambda o, st=200: httpx.Response(st, json=o)  # noqa: E731
     if host == "itunes.apple.com":
+        if STATE.get("busy"):
+            STATE["busy"] -= 1
+            return J({}, 403)
         assert q["country"] == "IN" and q["entity"] == "song"
         return J({"results": TRACKS if STATE["itunes"] and "test song" in q["term"].lower() else []})
     if host == "en.wikipedia.org":
@@ -62,6 +65,9 @@ def handler(request: httpx.Request) -> httpx.Response:
         STATE["searches"].append(json.loads(request.content)["q"])
         return J({"organic": [{"title": "Test Song", "link": f"https://www.youtube.com/watch?v={v}", "snippet": ""}
                               for v in ("fanuploadBB", "lyricalCCCC", "officialAAA")]
+                  + [{"title": "Test Song - Voice One", "link": "https://open.spotify.com/track/abc?si=1", "snippet": "Test Film"},
+                     {"title": "Test Song (Remix)", "link": "https://gaana.com/song/test-song-remix", "snippet": "Test Film"},
+                     {"title": "Test Song", "link": "https://www.jiosaavn.com/song/test-song/Zz9", "snippet": "by Nobody Known"}]
                   + [{"title": "Test Song credits", "link": "https://news.example.com/a", "snippet": ""},
                      {"title": "Unrelated", "link": "https://news.example.com/b", "snippet": ""}]} if STATE["searches"][-1].startswith("Test Song") else {"organic": []})
     if host == "news.example.com":
@@ -78,10 +84,10 @@ def handler(request: httpx.Request) -> httpx.Response:
             out = {"items": {t: hi[t] for t in json.loads(prompt.split("TEXTS:\n", 1)[1]) if t in hi}}
         elif prompt.startswith("Song:"):
             out = {"album": "Test Film", "singers": ["Voice One", "Made Up Singer"], "composers": ["Tune Maker"], "lyricists": ["Word Smith"],
-                   "label": "T-Series", "languages": ["Hindi"] if STATE["wiki"] is False else [], "genres": ["Romantic"],
+                   "label": "T-Series", "languages": ["Hindi"] if STATE["wiki"] is False else [], "genres": ["Ignored"],
                    "releaseDate": "", "duration": "9:99"}
         else:
-            out = {"body": "Test Song is a romantic song from Test Film. " * 6, "metadescription": "Discover this song!"}
+            out = {"body": "Test Song is a romantic song from Test Film. " * 6, "metadescription": "Discover this song!", "genres": ["romantic", "Made Up"]}
         return J({"choices": [{"message": {"content": json.dumps(out)}}]})
     return httpx.Response(404)
 
@@ -109,11 +115,14 @@ print("HELPERS OK")
 # ---- 1) iTunes + Wikipedia film page with a track listing
 r = run("Test Song", "en")
 f = r["fields"]
-assert r["ok"] and f["title"] == "Test Song" and f["album"] == "Test Film" and f["duration"] == "4:28"
+assert r["ok"] and f["title"] == "Test Song" and f["album"] == "Test Film" and f["duration"] == "4.28"
 assert f["releaseDate"] == "2022-07-17", f["releaseDate"]                       # earliest date of the same recording, not the re-release
 assert names(r["singers"]) == ["Voice One", "Voice Two"], r["singers"]          # from the right row of the track listing
-assert names(r["artists"]) == ["Tune Maker", "Word Smith"] and r["genres"] == ["Bollywood"]
-assert r["youtube_url"].endswith("officialAAA") and "maxresdefault" in r["thumbnail_url"]   # label channel, full video
+assert names(r["artists"]) == ["Tune Maker", "Word Smith"] and r["genres"] == ["Romantic"] and r["category"] == "Bollywood"
+assert r["platforms"] == [{"name": "YouTube", "url": "https://www.youtube.com/watch?v=officialAAA"},
+                          {"name": "Spotify", "url": "https://open.spotify.com/track/abc"},
+                          {"name": "Apple Music", "url": "https://music.apple.com/in/1"}], r["platforms"]   # remix / unknown artist skipped
+assert "maxresdefault" in r["thumbnail_url"]   # label channel, full video
 assert any("other songs have this title" in n and "Old Album" in n for n in r["notes"]), r["notes"]
 assert f["metadescription"].startswith("Test Song") and not seo_meta.check(f["metadescription"], "Test Song", seo_meta.SONG_INTENTS, "en"), f["metadescription"]
 assert r["report"]["searches"] <= s.MAX_SEARCHES and len(STATE["searches"]) == 1     # credits known: only the video search
@@ -129,7 +138,7 @@ print("HINT OK")
 STATE.update(wiki=False)
 r = run("Test Song", "en")
 assert names(r["singers"]) == ["Voice One"] and r["languages"] == ["Hindi"], r
-assert any("Made Up Singer" in n for n in r["notes"]) and r["fields"]["duration"] == "4:28"
+assert any("Made Up Singer" in n for n in r["notes"]) and r["fields"]["duration"] == "4.28"
 print("AI GAPS OK")
 
 # ---- 4) Hindi page
@@ -141,11 +150,18 @@ print("HINDI OK")
 
 # ---- 5) YouTube link, no OpenAI key, not found
 r = run("https://youtu.be/officialAAA", "en")
-assert r["fields"]["title"] == "Test Song" and r["youtube_url"].endswith("officialAAA")
+assert r["fields"]["title"] == "Test Song" and r["platforms"][0]["url"].endswith("officialAAA")
 cel.OPENAI_API_KEY = ""
 r = run("Test Song", "en")
 assert r["singers"] == [] and names(r["artists"]) == ["Tune Maker", "Voice One", "Word Smith"] and r["fields"]["body"] is None
 assert any("singer unknown" in n for n in r["notes"])
+# iTunes busy: retried, then named in the error
+s.get_retry.__defaults__ = ((0, 0),)
+STATE["busy"] = 2
+assert run("Test Song", "en")["report"]["source"] == "iTunes"
+STATE.update(busy=99, wiki=False)
+assert "too many requests" in run("Zzz Nothing", "en")["error"]
+STATE["busy"] = 0
 STATE["itunes"] = False
 r = run("Zzz Nothing", "en")
 assert r["ok"] is False and "not found" in r["error"]

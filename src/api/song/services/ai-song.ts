@@ -8,14 +8,18 @@
 // - Hindi song: a separate entry; slug from the English title + "-hindi"; names in Hindi, linked to Hindi profiles.
 // - song_singer = who sings; song_artists = composer, then lyricist. Each is linked to a celebrity profile that
 //   ALREADY exists, else saved by name with the "profile does not exist" switch on. Profiles are never created.
-// - Lookup records it may find or create (published): music genre, language.
-// - NEVER touched: categories, trending, author.
+// - Lookup records it may find or create (published): music genre (only the writer's default list, when none exist), language.
+// - categories: linked to the EXISTING industry category (Bollywood, Tollywood...) when it is clear, because the site
+//   uses it in the song's address. Never created. Genres are picked from the ones this Strapi already has.
+// - Platform: only names the component's list allows (read at run time, since the live list can differ from the repo).
+// - NEVER touched: trending, author.
 
 import { findCelebrityProfile, inLanguage, slugOf } from '../../../utils/celebrity-lookup';
 import { findOrCreate, isEmpty, uploadMany } from '../../movie/services/ai-movie';
 
 const UID = 'api::song.song';
 const GENRE = 'api::music-genre.music-genre';
+const CATEGORY = 'api::category.category';
 const LANGUAGE = 'api::language.language';
 
 export class SongError extends Error {
@@ -38,7 +42,8 @@ type WriterResult = {
   ok: true;
   fields: any;
   album_en?: string | null;
-  youtube_url?: string | null;
+  platforms?: { name: string; url: string }[];
+  category?: string | null;
   thumbnail_url?: string | null;
   singers?: Person[];
   artists?: Person[];
@@ -48,13 +53,13 @@ type WriterResult = {
   report: any;
 };
 
-const fetchSongFields = async (input: SongInput): Promise<WriterResult> => {
+const fetchSongFields = async (input: SongInput, genres: string[]): Promise<WriterResult> => {
   let res: Response;
   try {
     res = await fetch(writerUrl(), {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-ai-writer-secret': process.env.AI_WRITER_SECRET || '' },
-      body: JSON.stringify({ name: input.name, language: input.language, instructions: input.instructions }),
+      body: JSON.stringify({ name: input.name, language: input.language, instructions: input.instructions, genres }),
       signal: AbortSignal.timeout(8 * 60 * 1000),
     });
   } catch (e: any) {
@@ -77,7 +82,24 @@ const same = (a?: string | null, b?: string | null) =>
   String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
 
 const POPULATE = {
-  thumbnail: true, Platform: true, music_genres: true, song_language: true, song_artists: true, song_singer: true,
+  thumbnail: true, Platform: true, categories: true, music_genres: true, song_language: true, song_artists: true, song_singer: true,
+};
+
+const plain = (v: any) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+
+/** Platform rows with the names this Strapi's component accepts ("YouTube" here, "youtube" on another copy). */
+const platformRows = (strapi: any, links: { name: string; url: string }[], notes: string[]) => {
+  const component = strapi.contentTypes[UID].attributes.Platform?.component;
+  const allowed: string[] | undefined = strapi.components[component]?.attributes?.name?.enum;
+  const rows: { name: string; url: string }[] = [];
+  const skipped: string[] = [];
+  for (const { name, url } of links) {
+    const known = allowed ? allowed.find((a) => plain(a) === plain(name)) : name;
+    if (known) rows.push({ name: known, url });
+    else skipped.push(`${name} ${url}`);
+  }
+  if (skipped.length) notes.push(`CHECK links not saved, because the Platform list does not have these names: ${skipped.join(', ')}`);
+  return rows;
 };
 
 const findExisting = async (strapi: any, r: WriterResult, base: string, lang: string) => {
@@ -135,7 +157,15 @@ export const upsertSong = async (strapi: any, result: WriterResult, opts: { over
     data.slug = await uniqueSlug(strapi, base, slugOf(result.album_en || ''), suffix, existing?.documentId);
   }
 
-  if (want('Platform', result.youtube_url)) set('Platform', [{ name: 'YouTube', url: result.youtube_url }]);
+  if (want('Platform', result.platforms)) {
+    const rows = platformRows(strapi, result.platforms || [], notes);
+    if (rows.length) set('Platform', rows);
+  }
+  const category = result.category
+    ? await strapi.documents(CATEGORY).findFirst({ filters: { name: { $eqi: result.category } }, fields: ['name'] })
+    : null;
+  if (want('categories', category && [category.documentId])) set('categories', [category.documentId]);
+  if (!category && isEmpty(existing?.categories)) notes.push('MISSING category: choose Bollywood, Hollywood... (the song page address uses it).');
   if (want('thumbnail', result.thumbnail_url)) {
     const [id] = await uploadMany(strapi, [{ url: result.thumbnail_url as string, name: `${data.slug || existing?.slug || base}-thumbnail` }], notes);
     if (id) set('thumbnail', id);
@@ -181,7 +211,9 @@ export const upsertSong = async (strapi: any, result: WriterResult, opts: { over
 export const generateSongDraft = async (strapi: any, input: SongInput) => {
   const name = String(input.name || '').trim();
   if (!name) throw new SongError('Song title or YouTube link is required', 400);
-  const result = await fetchSongFields({ ...input, name });
+  const genres = await strapi.documents(GENRE).findMany({ fields: ['name'], limit: 100 });
+  const names = genres.map((g: any) => String(g.name || '').trim()).filter(Boolean);
+  const result = await fetchSongFields({ ...input, name }, [...new Set<string>(names)]);
   const { entry, action, filled, kept, notes } = await upsertSong(strapi, result, { overwrite: input.overwrite });
   return {
     documentId: entry.documentId,
