@@ -123,3 +123,12 @@ verified, fact-check and SEO audit status). The full research metadata is in `ru
 - Rule audit in code (see rules.md Part A): independence check before writing (single-outlet
   "confirmed" facts become "reported"), AI-phrase / SEO / structure checks after writing (failures
   trigger the rewrite), and a "Rule audit: X/14" line in the editor notes.
+
+## Song automation (`song.py`, Strapi admin → Song Automation)
+- `POST /song-writer` (same secret header), body `{ "name", "language": "en" | "hi", "instructions" }`. `name` is a title,
+  `Title - Film`, `Title - Singer` or a YouTube link.
+- Sources: iTunes Search API (no key), the Wikipedia song / film page (track listing), YouTube oEmbed, and at most 2 web
+  searches. AI fills only gaps; a name that no source contains is dropped. Lyrics are never quoted.
+- Uses the keys the other automations already use: `OPENAI_API_KEY`, `SERPER_API_KEY` / `SERPAPI_KEYS`, `AI_WRITER_SECRET`.
+- `song_singer` = who sings; `song_artists` = composer, then lyricist. Categories, trending and author are left to the editor.
+- Tests: `python test_song.py` here; `node tests/song-e2e/run.cjs` from the Strapi folder.

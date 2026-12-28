@@ -1,4 +1,4 @@
-"""Meta descriptions that earn the click (celebrity + movie pages), English and Hindi.
+"""Meta descriptions that earn the click (celebrity + movie + song pages), English and Hindi.
 
 Every AI meta description is checked: starts with the name / title, 120-158 characters, at least 3 words people search
 for (age, wife, movies, net worth / cast, release date, box office, OTT ...) and no filler. If it fails, a meta
@@ -23,6 +23,12 @@ MOVIE_INTENTS = {
            "trailer", "story", "plot", "budget", "songs", "streaming"),
     "hi": ("कास्ट", "स्टारकास्ट", "रिलीज", "रिलीज़", "बॉक्स ऑफिस", "कलेक्शन", "रेटिंग", "रिव्यू", "ओटीटी", "कहां देखें",
            "ट्रेलर", "कहानी", "बजट", "गाने"),
+}
+SONG_INTENTS = {
+    "en": ("song", "singer", "sung by", "music", "composer", "lyrics", "lyricist", "video", "release date", "released",
+           "film", "movie", "album"),
+    "hi": ("गाना", "गाने", "सिंगर", "गायक", "गायिका", "संगीत", "म्यूजिक", "गीतकार", "बोल", "वीडियो", "रिलीज", "रिलीज़",
+           "फिल्म", "एल्बम"),
 }
 FILLER = ("discover", "explore", "learn about", "find out", "everything you need", "dive into", "unveil", "jaaniye",
           "जानिए सब कुछ", "click here", "must read", "!!", "you won't believe")
@@ -196,6 +202,38 @@ def movie_meta(f: dict, title: str, language: str = "en") -> str:
                     bits = ["cast", "story"] + ([f"box office collection{' ' + box if with_num else ''}"] if box else []) \
                         + ([f"IMDb rating {rating}" if with_num else "IMDb rating"] if rating else [])
                     variants.append(f"{head}: {film} - {', '.join(bits)}" + (f" and where to watch on {ott}." if ott else " and review."))
+    return pick(variants)
+
+
+# ---------------------------------------------------------------- song
+
+def song_meta(f: dict, language: str = "en") -> str:
+    hi = language == "hi"
+    title, album = tidy(f.get("title")), tidy(f.get("album"))
+    album = "" if _norm(album) == _norm(title) else album
+    singers, composers, writers = ([tidy(n) for n in f.get(k) or []][:2] for k in ("singers", "composers", "lyricists"))
+    when = nice_date(f.get("releaseDate"), language)
+    variants = []
+    for n in (2, 1):
+        for with_writer in (True, False):
+            for with_date in (True, False):
+                if hi:
+                    bits = [f"सिंगर {_join(singers[:n], 'hi')}" if singers else "", f"संगीत {_join(composers[:n], 'hi')}" if composers else "",
+                            f"गीतकार {_join(writers[:n], 'hi')}" if with_writer and writers else "",
+                            f"रिलीज़ {when}" if with_date and when else ""]
+                    head = f"{title} गाना" + (f" ({album})" if album else "")
+                    tails = (" जानें गाने का मतलब, वीडियो और पूरी जानकारी।", " वीडियो और पूरी जानकारी।", "")
+                    stop = "।"
+                else:
+                    bits = [f"sung by {_join(singers[:n], 'en')}" if singers else "", f"music by {_join(composers[:n], 'en')}" if composers else "",
+                            f"lyrics by {_join(writers[:n], 'en')}" if with_writer and writers else "",
+                            f"released {when}" if with_date and when else ""]
+                    head = f"{title} song" + (f" from {album}" if album else "")
+                    tails = (" Know the song's meaning, singer, music video and full credits.", " Watch the video and see full credits.", "")
+                    stop = "."
+                bits = [b for b in bits if b]
+                line = f"{head}: {', '.join(bits)}{stop}" if bits else f"{head}{stop}"
+                variants += [line + t for t in tails]
     return pick(variants)
 
 

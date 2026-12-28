@@ -1,0 +1,624 @@
+"""Song automation: POST /song-writer
+
+Same approach as movie.py, for the Song content type:
+  1. Apple's iTunes Search API (free, no key, India store): exact title, album, duration, release date, genre, cover art.
+     Its artist line mixes composer, singers and lyricist ("Pritam, Arijit Singh & Amitabh Bhattacharya"), so it is
+     never used to decide who SANG the song.
+  2. Wikipedia: the song's own article (only if it has a song / single infobox), else the album / film page. The
+     "Track listing" template gives singer, composer, lyricist and length per song.
+  3. YouTube: a link the editor typed or one Google returned, checked with YouTube oEmbed. Only a video whose title
+     has the song name AND whose channel is a music label / the artist is used.
+  4. At most 2 web searches (Serper/SerpAPI), only when singer, composer, lyricist or the video is still missing.
+  5. AI (cheapest OpenAI nano) pass 1 fills ONLY gaps from those sources, and every name must really appear in them;
+     pass 2 writes the body and meta description from the collected facts. No lyrics are ever quoted (copyright).
+
+Returns data for the Song schema; Strapi (src/api/song/services/ai-song.ts) saves it as a DRAFT.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+from datetime import date
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, Header, Request
+from fastapi.responses import JSONResponse
+
+import celebrity as cel
+import movie_awards as ma
+import seo_meta
+from hindi import DEVANAGARI, to_hindi
+from movie import norm
+
+log = logging.getLogger("song")
+router = APIRouter()
+
+MAX_SEARCHES = 2
+PAGES_TO_READ = 3
+PAGE_CHARS = 6000
+WIKI_CHARS = 14000
+MAX_PEOPLE = 8
+MIN_BODY_CHARS = 120            # Song.body has minLength 120
+TOTAL_BUDGET_SECONDS = 420
+ITUNES = "https://itunes.apple.com/search"
+WIKI_API = "https://en.wikipedia.org/w/api.php"
+
+# Another recording of the song: skipped unless the editor typed that word.
+VERSION_WORDS = re.compile(r"\b(remix|lo-?fi|cover|karaoke|instrumental|reprise|unplugged|slowed|reverb|mashup|"
+                           r"tribute|ringtone|8d|sped up|dj|acoustic|live|jhankar)\b", re.I)
+LABELS = ("tseries", "zeemusic", "sonymusic", "saregama", "tips", "yrf", "erosnow", "speedrecords", "venus",
+          "timesmusic", "adityamusic", "lahari", "thinkmusic", "suntv", "muzik247", "desimusicfactory", "whitehill",
+          "jjustmusic", "warnermusic", "universalmusic", "vevo", "geetmp3", "junglee", "mangomusic", "anandaudio",
+          "shemaroo", "ultrabollywood", "panoramamusic", "playdmf", "vyrl", "wavemusic")
+YOUTUBE_ID = re.compile(r"(?:youtube\.com/(?:watch\?(?:[^\s#]*&)?v=|shorts/|live/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})", re.I)
+GENERIC_GENRES = {"music", "soundtrack", "worldwide", "indian"}
+
+SYSTEM = ("You extract music facts for an Indian entertainment site. Use ONLY the sources given in the message. "
+          "Never use your own memory. If a value is not written in the sources, leave it empty. Return JSON only.")
+
+FACTS_PROMPT = """Song: __TITLE____ALBUM__. Today: __TODAY__.
+Known facts (already verified, do NOT change them):
+__KNOWN__
+
+Fill ONLY these missing items, from the sources below: __MISSING__
+
+Return JSON with exactly these keys (empty string / empty list when the sources do not state it):
+{
+ "album": "film or album name", "releaseDate": "YYYY-MM-DD", "duration": "m:ss",
+ "singers": ["people who SING this song"], "composers": ["music by"], "lyricists": ["lyrics by"],
+ "label": "music label", "languages": ["Hindi"], "genres": ["Romantic"]
+}
+Rules:
+- The sources may list many songs: use only the row / sentence about "__TITLE__".
+- The "credited artists" line mixes composer, lyricist and singers: it does not tell you who sings.
+- An actor who appears in the video is NOT a singer unless a source says they sang it.
+- Names exactly as the source spells them.
+
+SOURCES:
+__SOURCES__"""
+
+CONTENT_PROMPT = """Write the song page text for "__TITLE__" for EntertainIndia (Indian entertainment news).
+Language: __LANGUAGE__. Use ONLY the facts below. Never invent people, dates, numbers, chart positions or awards.
+If a fact is missing, leave that topic out (do not write "unknown").
+NEVER quote, translate or paraphrase line by line the song's lyrics: describe the theme in your own words instead.
+
+FACTS:
+__FACTS__
+
+SOURCE TEXT (for background only; it may also describe other songs, ignore those):
+__SOURCES__
+
+Return JSON:
+{
+ "body": "Markdown, 250-500 words (shorter when there are few facts; never pad). Start with a 2-3 sentence introduction: song, film / album, singer, composer, release. Then use these ## headings, skipping any with no facts: About the Song, Singers and Music, Lyrics and Theme, Music Video, Release and Response. Short paragraphs, factual tone.",
+ "metadescription": "130-155 characters, written to win the click on Google. Start with the song title; name the singer, film / album, composer, lyricist and release date you have. No quotes, emoji, hashtags, clickbait or Discover / Explore."
+}
+__INSTRUCTIONS__"""
+
+
+# ---------------------------------------------------------------- helpers
+
+def _c(value: Any, limit: int | None = None) -> str:
+    return cel._clean(value, limit)
+
+
+def youtube_id(value: Any) -> str | None:
+    m = YOUTUBE_ID.search(str(value or ""))
+    return m.group(1) if m else None
+
+
+def parse_song_ident(value: Any) -> tuple[str, str, str | None]:
+    """'Kesariya - Brahmastra' / 'Kesariya (Brahmastra)' / 'Kesariya | Arijit Singh' -> (title, hint, None);
+    a YouTube link -> ('', '', video id)."""
+    v = _c(value, 200)
+    vid = youtube_id(v)
+    if vid:
+        return "", "", vid
+    m = re.fullmatch(r"(.+?)\s*[\(\[](.+?)[\)\]]", v) or re.fullmatch(r"(.+?)\s+[-–—|]\s+(.+)", v) \
+        or re.fullmatch(r"(.+?)\s*\|\s*(.+)", v)
+    if m:
+        return m.group(1).strip(), m.group(2).strip(), None
+    return v, "", None
+
+
+def clean_title(raw: Any) -> tuple[str, str]:
+    """iTunes 'Kesariya (From "Brahmastra")' -> ('Kesariya', 'Brahmastra')."""
+    t = _c(raw, 200)
+    m = re.search(r"[\(\[]\s*from\s+[\"“'‘]?(.+?)[\"”'’]?\s*[\)\]]", t, re.I)
+    album = m.group(1).strip() if m else ""
+    t = re.sub(r"\s*[\(\[]\s*(from|feat\.?|ft\.?|with)\b.*?[\)\]]", "", t, flags=re.I).strip()
+    return t, album
+
+
+def clean_album(raw: Any) -> str:
+    t = _c(raw, 200)
+    inner = clean_title(t)[1]
+    if inner:
+        return inner
+    t = re.sub(r"\s+-\s+(single|ep)$", "", t, flags=re.I)
+    return re.sub(r"\s*[\(\[][^\(\)\[\]]*(soundtrack|ost)[^\(\)\[\]]*[\)\]]", "", t, flags=re.I).strip()
+
+
+def mmss(ms: Any) -> str | None:
+    try:
+        s = round(int(ms) / 1000)
+    except (TypeError, ValueError):
+        return None
+    return f"{s // 60}:{s % 60:02d}" if s > 0 else None
+
+
+def valid_duration(value: Any) -> str | None:
+    m = re.fullmatch(r"0?(\d{1,2}):([0-5]\d)", _c(value))
+    return f"{int(m.group(1))}:{m.group(2)}" if m else None
+
+
+def split_names(value: Any) -> list[str]:
+    """Wikitext or plain credit line -> names. '[[Pritam]], [[A (singer)|Arijit Singh]] & X' -> [Pritam, Arijit Singh, X]."""
+    t = ma._strip_wikitext(str(value or ""))
+    t = re.sub(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]*)\]\]", r"\1", t)
+    t = re.sub(r"<br\s*/?>|\n|\{\{\s*(?:hlist|flatlist|plainlist|ubl|unbulleted list|nowrap)\s*\||\}\}", ",", t, flags=re.I)
+    t = re.sub(r"<[^>]+>|'{2,}|\([^)]*\)", "", t)
+    out: list[str] = []
+    for part in re.split(r",|;|\||\*|•|&|\band\b|\bfeat\.?(?=\s)|\bft\.?(?=\s)", t):
+        name = _c(part, 100).strip(" .:-–")
+        if len(name) > 1 and "{" not in name and "=" not in name and norm(name) not in {norm(x) for x in out}:
+            out.append(name)
+    return out[:MAX_PEOPLE]
+
+
+# ---------------------------------------------------------------- iTunes
+
+def pick_track(results: list[dict], title: str, hint: str, notes: list[str]) -> dict | None:
+    """The original recording with exactly this title; the hint (film, album or artist) must match when given."""
+    typed_version = VERSION_WORDS.search(f"{title} {hint}")
+    exact = []
+    for r in results:
+        name, album = clean_title(r.get("trackName"))
+        if norm(name) != norm(title):
+            continue
+        if not typed_version and VERSION_WORDS.search(f"{r.get('trackName')} {r.get('collectionName')}"):
+            continue
+        exact.append({**r, "_title": name, "_album": album or clean_album(r.get("collectionName"))})
+    if hint:
+        h = norm(hint)
+        exact = [r for r in exact if h and any(h in norm(r.get(k)) for k in ("trackName", "collectionName", "artistName"))]
+    if not exact:
+        return None
+    best = exact[0]                                     # iTunes order = relevance
+    mine = {norm(n) for n in split_names(best.get("artistName"))}
+    others = {}
+    for r in exact[1:]:
+        if not mine & {norm(n) for n in split_names(r.get("artistName"))}:
+            others[norm(r["_album"])] = f"{r['_album']} by {_c(r.get('artistName'), 60)}"
+    if others and not hint:
+        notes.append(f"CHECK other songs have this title ({'; '.join(list(others.values())[:3])}); used the one from "
+                     f"\"{best['_album']}\". Add the film or singer, e.g. \"{title} - {next(iter(others.values())).split(' by ')[0]}\", if wrong.")
+    # The same recording is often sold on several albums: its earliest date is the real release date.
+    same = [r for r in exact if norm(r["_album"]) == norm(best["_album"]) and r.get("releaseDate")
+            and mine & {norm(n) for n in split_names(r.get("artistName"))}]
+    if same:
+        best = {**best, "releaseDate": min(str(r["releaseDate"]) for r in same)}
+    return best
+
+
+async def itunes_song(client: httpx.AsyncClient, title: str, hint: str, notes: list[str]) -> dict:
+    try:
+        r = await client.get(ITUNES, params={"term": f"{title} {hint}".strip(), "country": "IN", "media": "music",
+                                             "entity": "song", "limit": 50}, timeout=20)
+        if r.status_code != 200:
+            raise RuntimeError(f"HTTP {r.status_code}")
+        results = json.loads(r.text).get("results") or []
+    except Exception as e:  # noqa: BLE001
+        notes.append(f"CHECK iTunes not reachable ({cel._err(e)}): album, duration, date and cover come from other sources")
+        return {}
+    t = pick_track(results, title, hint, notes)
+    if not t:
+        return {}
+    genre = _c(t.get("primaryGenreName"), 60)
+    art = str(t.get("artworkUrl100") or "")
+    return {
+        "title": t["_title"], "album": t["_album"], "duration": mmss(t.get("trackTimeMillis")),
+        "releaseDate": cel._iso_date(str(t.get("releaseDate") or "")[:10]),
+        "genres": [genre] if genre and genre.lower() not in GENERIC_GENRES else [],
+        "credited": split_names(t.get("artistName")),
+        "cover_url": re.sub(r"/\d+x\d+bb\.", "/1200x1200bb.", art) if art else None,
+        "url": t.get("trackViewUrl"),
+    }
+
+
+# ---------------------------------------------------------------- Wikipedia
+
+def template_params(text: str, name: str) -> list[dict[str, str]]:
+    """Top-level parameters of every {{name ...}} template (nested templates and links are kept inside values)."""
+    out = []
+    for m in re.finditer(r"\{\{\s*" + name + r"\b", text, re.I):
+        depth, i, parts, last = 0, m.start(), [], m.start()
+        while i < len(text):
+            two = text[i:i + 2]
+            if two in ("{{", "[["):
+                depth += 1
+                i += 2
+            elif two in ("}}", "]]"):
+                depth -= 1
+                if depth == 0:
+                    parts.append(text[last:i])
+                    break
+                i += 2
+            else:
+                if text[i] == "|" and depth == 1:
+                    parts.append(text[last:i])
+                    last = i + 1
+                i += 1
+        params = {}
+        for p in parts[1:]:
+            k, eq, v = p.partition("=")
+            if eq:
+                params[k.strip().lower()] = v.strip()
+        out.append(params)
+    return out
+
+
+def track_credits(wikitext: str, title: str) -> dict:
+    """Singer / composer / lyricist / length of one song from the {{Track listing}} templates of a page."""
+    for t in template_params(wikitext, "track ?listing"):
+        for key, value in t.items():
+            m = re.fullmatch(r"title(\d+)", key)
+            shown = re.sub(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]*)\]\]", r"\1", ma._strip_wikitext(value))
+            if not m or norm(shown.strip("\"' ")) != norm(title):
+                continue
+            n = m.group(1)
+            extra_is_singer = re.search(r"sing|vocal|artist|perform", t.get("extra_column", ""), re.I)
+            return {
+                "singers": split_names(t.get(f"extra{n}")) if extra_is_singer else [],
+                "composers": split_names(t.get(f"music{n}") or t.get("all_music")),
+                "lyricists": split_names(t.get(f"lyrics{n}") or t.get("all_lyrics")),
+                "duration": valid_duration(t.get(f"length{n}")),
+            }
+    return {}
+
+
+async def _page(client: httpx.AsyncClient, page: str, kind: str) -> dict:
+    wikitext = await ma._wikitext(client, page)
+    if not wikitext:
+        return {}
+    data = await ma._wiki(client, action="query", prop="extracts", explaintext=1, titles=page, redirects=1)
+    pg = next(iter((data.get("query") or {}).get("pages") or []), {}) or {}
+    return {"kind": kind, "title": page, "url": "https://en.wikipedia.org/wiki/" + page.replace(" ", "_"),
+            "wikitext": wikitext, "text": _c(pg.get("extract"), 60000)}
+
+
+async def _find(client: httpx.AsyncClient, query: str, title: str, reject: str = r"$^") -> list[str]:
+    data = await ma._wiki(client, action="query", list="search", srsearch=query, srlimit=6)
+    hits = [h.get("title", "") for h in (data.get("query") or {}).get("search", [])]
+    return [t for t in hits if norm(re.sub(r"\s*\(.*\)$", "", t)) == norm(title) and not re.search(reject, t, re.I)][:3]
+
+
+async def wiki_song(client: httpx.AsyncClient, title: str, album: str, people: list[str]) -> list[dict]:
+    """The song's own article and / or the album (film) page that lists it. A page must be about THIS song."""
+    pages: list[dict] = []
+    known = [norm(x) for x in [album, *people] if len(norm(x)) > 3]
+    for t in await _find(client, f"{title} {album} song", title, r"\((?!.*(song|single)).*\)"):
+        pg = await _page(client, t, "song")
+        # Same title, other song: the article must name the album or one of the credited artists.
+        if pg and re.search(r"\{\{\s*infobox (song|single)", pg["wikitext"], re.I) \
+                and (not known or any(k in norm(pg["wikitext"]) for k in known)):
+            pages.append(pg)
+            break
+    if album and norm(album) != norm(title) or not pages:
+        for t in await _find(client, f"{album or title} soundtrack film", album or title, r"\(.*(song|series|novel).*\)"):
+            pg = await _page(client, t, "album")
+            if pg and track_credits(pg["wikitext"], title):
+                pages.append(pg)
+                break
+    return pages
+
+
+def wiki_facts(pages: list[dict], title: str) -> dict:
+    out: dict = {}
+    for pg in pages:
+        got = track_credits(pg["wikitext"], title)
+        if pg["kind"] == "song":
+            box = next(iter(template_params(pg["wikitext"], "infobox (?:song|single)")), {})
+            # "artist" mixes composer and singers on Indian song pages, so it is not read as the singer.
+            composers = split_names(box.get("composer"))
+            got = {**got, "composers": composers or got.get("composers"),
+                   "lyricists": split_names(box.get("lyricist")) or got.get("lyricists"),
+                   "label": next(iter(split_names(box.get("label"))), "")}
+        for k, v in got.items():
+            if v and not out.get(k):
+                out[k] = v
+    return out
+
+
+def around(text: str, title: str, limit: int = WIKI_CHARS) -> str:
+    """Long film page: the introduction plus the paragraphs around the song's name."""
+    if len(text) <= limit:
+        return text
+    parts, used = [text[:3000]], 3000
+    for m in re.finditer(re.escape(title), text[3000:], re.I):
+        if used >= limit:
+            break
+        a = 3000 + m.start()
+        parts.append(text[max(3000, a - 500):a + 900])
+        used += 1400
+    return "\n...\n".join(parts)[:limit]
+
+
+# ---------------------------------------------------------------- YouTube
+
+async def youtube_video(client: httpx.AsyncClient, vid: str) -> dict:
+    """Title and channel from YouTube's public oEmbed ({} when the video is private or gone)."""
+    try:
+        r = await client.get("https://www.youtube.com/oembed", timeout=15,
+                             params={"url": f"https://www.youtube.com/watch?v={vid}", "format": "json"})
+        d = r.json() if r.status_code == 200 else {}
+    except Exception:  # noqa: BLE001
+        return {}
+    return {"id": vid, "title": _c(d.get("title"), 300), "channel": _c(d.get("author_name"), 200)} if d.get("title") else {}
+
+
+def official_channel(channel: str, people: list[str]) -> bool:
+    c = norm(channel)
+    return bool(c) and (any(x in c for x in LABELS) or any(len(norm(p)) > 3 and norm(p) in c for p in people))
+
+
+def video_titles(video_title: str) -> list[tuple[str, str]]:
+    """(song, film) guesses from a video title, best first: 'Kesariya - Brahmastra | Ranbir' -> ('Kesariya', 'Brahmastra')..."""
+    bits = [b.strip() for b in re.split(r"[|:]|\s[-–—]\s|[\(\[\)\]]", video_title) if b.strip()]
+    bits = [b for b in bits if not re.fullmatch(r"(official|full|lyrical|lyric|audio|video|song|music|\W)+", b, re.I)] or [video_title]
+    first = bits[0]
+    short = re.sub(r"\s+(full|official|lyrical|lyric|video|audio|song)\b.*$", "", first, flags=re.I)
+    film = bits[1] if len(bits) > 1 else ""
+    guesses = [(short, film), (first, film), (film, first), (short, ""), (first, "")]
+    return list(dict.fromkeys(g for g in guesses if g[0]))
+
+
+async def pick_video(client: httpx.AsyncClient, hits: list[dict], title: str, people: list[str]) -> dict:
+    ids = list(dict.fromkeys(filter(None, (youtube_id(h.get("url")) for h in hits))))[:5]
+    videos = [v for v in await asyncio.gather(*(youtube_video(client, i) for i in ids)) if v]
+    videos = [v for v in videos if norm(title) in norm(v["title"]) and not VERSION_WORDS.search(v["title"])
+              and official_channel(v["channel"], people)]
+    # The full video beats the lyrical one, and both beat a teaser.
+    rank = lambda v: 2 if re.search(r"teaser|promo|making", v["title"], re.I) else int(bool(re.search(r"lyric|audio", v["title"], re.I)))  # noqa: E731
+    return min(videos, key=rank) if videos else {}
+
+
+async def thumbnail_for(client: httpx.AsyncClient, vid: str | None) -> str | None:
+    if not vid:
+        return None
+    url = f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"      # 1280x720; missing on some old videos
+    try:
+        r = await client.get(url, timeout=15)
+        return url if r.status_code == 200 else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ---------------------------------------------------------------- AI gaps + text
+
+def missing_items(f: dict) -> list[str]:
+    return [k for k in ("album", "releaseDate", "duration", "singers", "composers", "lyricists", "label", "languages", "genres")
+            if not f.get(k)]
+
+
+def apply_ai_facts(f: dict, ai: dict, source_text: str, notes: list[str]) -> dict:
+    """Fills gaps only. A name the sources do not contain is dropped (the AI made it up)."""
+    out, hay, dropped = dict(f), norm(source_text), []
+
+    def known(value: Any, limit: int = 100) -> str:
+        v = _c(value, limit) if isinstance(value, str) else ""
+        if v and norm(v) not in hay:
+            dropped.append(v)
+            return ""
+        return v
+
+    for k in ("singers", "composers", "lyricists", "languages"):
+        if not out.get(k):
+            out[k] = [x for x in (known(v) for v in (ai.get(k) or []) if v) if x][:MAX_PEOPLE]
+    for k in ("album", "label"):
+        if not out.get(k):
+            out[k] = known(ai.get(k))
+    if not out.get("genres"):
+        out["genres"] = [x for x in (known(v, 60) for v in (ai.get("genres") or [])) if x and x.lower() not in GENERIC_GENRES][:3]
+    if not out.get("releaseDate"):
+        out["releaseDate"] = cel._iso_date(ai.get("releaseDate"))
+        if out["releaseDate"]:
+            notes.append(f"CHECK release date {out['releaseDate']} was read from web pages by AI")
+    if not out.get("duration") and valid_duration(ai.get("duration")) and _c(ai.get("duration")) in source_text:
+        out["duration"] = valid_duration(ai.get("duration"))
+    if dropped:
+        notes.append(f"Dropped (not written in any source): {', '.join(dropped[:6])}")
+    return out
+
+
+def brief(f: dict) -> str:
+    keep = {"song": f.get("title"), "film / album": f.get("album"), "singers": f.get("singers"),
+            "music composers": f.get("composers"), "lyricists": f.get("lyricists"),
+            "credited artists (roles not stated)": None if f.get("singers") else f.get("credited"),
+            "release date": f.get("releaseDate"), "duration": f.get("duration"), "music label": f.get("label"),
+            "language": f.get("languages"), "genre": f.get("genres"),
+            "official video": f"\"{f['video']['title']}\" on the YouTube channel {f['video']['channel']}" if f.get("video") else None}
+    return json.dumps({k: v for k, v in keep.items() if v}, ensure_ascii=False)
+
+
+async def write_song(name: str, language: str, instructions: str = "") -> dict:
+    started = time.monotonic()
+    notes: list[str] = []
+    cel.PROBLEMS.clear()
+    report: dict = {"searches": 0, "sources": [], "source": None}
+    title, hint, vid = parse_song_ident(name)
+    video: dict = {}
+
+    async with httpx.AsyncClient(follow_redirects=True) as client:
+        if vid:                                                     # the editor chose this video: use it as given
+            video = await youtube_video(client, vid)
+            if not video:
+                return {"ok": False, "error": "YouTube did not return this video (private, removed or wrong link). Type the song name instead."}
+            tries = video_titles(video["title"])
+            title = tries[0][0]
+
+        # 1) iTunes
+        it: dict = {}
+        for t, h in tries if vid else [(title, hint)]:
+            it = await itunes_song(client, t, h, notes)
+            if it or any("iTunes not reachable" in n for n in notes):
+                break
+        f: dict = {"title": it.get("title") or title, "album": it.get("album") or "", "singers": [], "composers": [],
+                   "lyricists": [], "label": "", "languages": [], "genres": [], "releaseDate": None, "duration": None,
+                   "credited": [], **{k: v for k, v in it.items() if v}}
+        if it.get("url"):
+            report["sources"].append(it["url"])
+            report["source"] = "iTunes"
+
+        # 2) Wikipedia
+        pages: list[dict] = []
+        try:
+            pages = await wiki_song(client, f["title"], f["album"] or hint, f["credited"])
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"CHECK Wikipedia not reachable ({cel._err(e)})")
+        for k, v in wiki_facts(pages, f["title"]).items():
+            if v and not f.get(k):
+                f[k] = v
+        if not f["album"] and any(p["kind"] == "album" for p in pages):
+            f["album"] = re.sub(r"\s*\(.*\)$", "", next(p["title"] for p in pages if p["kind"] == "album"))
+        report["source"] = report["source"] or ("Wikipedia" if pages else None)
+        sources = [{"url": p["url"], "text": around(p["text"], f["title"])} for p in pages]
+
+        # 3) web search: credits, then the official video
+        def people() -> list[str]:
+            return [*f["credited"], *f["singers"], *f["composers"]]
+
+        hits: list[dict] = []
+        where = f["album"] or hint
+        if not (f["singers"] and f["composers"] and f["lyricists"]) or not report["source"]:
+            hits += await cel.search(client, _c(f"{f['title']} {where} song singer music composer lyricist label"))
+            report["searches"] += 1
+        if not video:
+            video = await pick_video(client, hits, f["title"], people())
+        if not video and report["searches"] < MAX_SEARCHES:
+            more = await cel.search(client, _c(f"{f['title']} {where} official video song youtube"))
+            report["searches"] += 1
+            hits += more
+            video = await pick_video(client, more, f["title"], people())
+        # Only pages about this song (title in the search result) are read.
+        urls = list(dict.fromkeys(h["url"] for h in hits if h.get("url") and not cel._is_blocked(h["url"])
+                                  and "wikipedia.org" not in h["url"]
+                                  and norm(f["title"]) in norm(f"{h.get('title')} {h.get('snippet')}")))
+        texts = await asyncio.gather(*(cel.read_page(client, u, PAGE_CHARS) for u in urls[:PAGES_TO_READ + 2]))
+        web = [{"url": u, "text": t} for u, t in zip(urls, texts) if t and norm(f["title"]) in norm(t)]
+        sources += web[:PAGES_TO_READ]
+        if video:
+            f["video"] = video
+        if not report["source"]:
+            if not sources and not video:
+                why = f" ({'; '.join(cel.PROBLEMS[:2])})" if cel.PROBLEMS else ""
+                return {"ok": False, "error": f"Song not found: \"{name}\"{why}. Try \"Title - Film\", \"Title - Singer\" or its YouTube link."}
+            report["source"] = "Web" if sources else "YouTube"
+
+        # 4) AI pass 1: gaps only, from the sources
+        miss = missing_items(f)
+        facts_text = "\n\n".join(filter(None, [
+            f"[iTunes] credited artists (roles not stated): {', '.join(f['credited'])}" if f["credited"] else "",
+            f"[YouTube] {video['title']} (channel: {video['channel']})" if video else "",
+            *(f"[{s['url']}]\n{s['text']}" for s in sources)]))
+        if not cel.OPENAI_API_KEY:
+            notes.append("CHECK OPENAI_API_KEY is not set: gaps were not filled and no body was written")
+        elif miss and facts_text:
+            prompt = (FACTS_PROMPT.replace("__TITLE__", f["title"]).replace("__ALBUM__", f" ({f['album']})" if f["album"] else "")
+                      .replace("__TODAY__", date.today().isoformat()).replace("__KNOWN__", brief(f))
+                      .replace("__MISSING__", ", ".join(miss)).replace("__SOURCES__", facts_text))
+            try:
+                ai = await cel.openai_json(client, SYSTEM, prompt)
+                f = apply_ai_facts(f, ai if isinstance(ai, dict) else {}, facts_text, notes)
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"CHECK AI facts pass failed ({cel._err(e)}): only iTunes / Wikipedia values were used")
+
+        # Hindi page: Hindi title and names; English stays for the slug and the profile lookup.
+        hi: dict[str, str] = {}
+        if language == "hi":
+            hi = await to_hindi([f["title"], f["album"], *f["singers"], *f["composers"], *f["lyricists"], *f["credited"]], notes, "names")
+        tr = lambda t: hi.get(t, t)  # noqa: E731
+        shown = {**f, "title": tr(f["title"]), "album": tr(f["album"]),
+                 **{k: [tr(n) for n in f[k]] for k in ("singers", "composers", "lyricists", "credited")}}
+
+        # 5) AI pass 2: body and meta description
+        content: dict = {}
+        if cel.OPENAI_API_KEY:
+            prompt = (CONTENT_PROMPT.replace("__TITLE__", shown["title"])
+                      .replace("__LANGUAGE__", "Hindi (Devanagari script), headings too" if language == "hi" else "English")
+                      .replace("__FACTS__", brief(shown))
+                      .replace("__SOURCES__", "\n\n".join(s["text"][:7000] for s in sources[:3]) or "(none)")
+                      .replace("__INSTRUCTIONS__", f"Editor instructions: {instructions}" if instructions else ""))
+            try:
+                got = await cel.openai_json(client, SYSTEM, prompt)
+                content = got if isinstance(got, dict) else {}
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"CHECK body not written: AI failed ({cel._err(e)})")
+        body = str(content.get("body") or "").strip()
+        if body and len(body) < MIN_BODY_CHARS:
+            notes.append("CHECK body was too short (under 120 characters) and was left empty")
+            body = ""
+        thumb = await thumbnail_for(client, video.get("id"))
+
+    def rows(names: list[str]) -> list[dict]:
+        return [{"name": tr(n), "name_en": n} for n in names]
+
+    # song_singer = who sings; song_artists = the other people behind the song (composer, then lyricist).
+    singer_keys = {norm(n) for n in f["singers"]}
+    artists = list(dict.fromkeys([*f["composers"], *f["lyricists"]]))
+    if not artists and not f["singers"]:
+        artists = f["credited"]
+        if artists:
+            notes.append("CHECK singer unknown: the credited artists were saved under song_artists, move the singer to song_singer")
+    elif not artists:
+        artists = [n for n in f["credited"] if norm(n) not in singer_keys]
+    for k, label in (("singers", "singer"), ("composers", "music composer"), ("lyricists", "lyricist"),
+                     ("releaseDate", "release date"), ("duration", "duration"), ("languages", "song language")):
+        if not f.get(k):
+            notes.append(f"MISSING {label}: not found in iTunes / Wikipedia / web pages")
+    if not video:
+        notes.append("MISSING YouTube link: no video from a music label or the artist was found")
+    notes += [f"CHECK {p}" for p in cel.PROBLEMS]
+    meta = seo_meta.choose(content.get("metadescription"), shown["title"], seo_meta.song_meta(shown, language),
+                           seo_meta.SONG_INTENTS, language, notes)
+    report["sources"] += [s["url"] for s in sources]
+    report["seconds"] = round(time.monotonic() - started, 1)
+    return {
+        "ok": True,
+        "fields": {
+            "title": shown["title"], "title_en": f["title"],       # title_en: slug and lookups only
+            "album": shown["album"] or None, "duration": f.get("duration"), "releaseDate": f.get("releaseDate"),
+            "body": body or None, "metadescription": meta or None, "language": "hi" if language == "hi" else "en",
+        },
+        "album_en": f["album"] or None,
+        "youtube_url": f"https://www.youtube.com/watch?v={video['id']}" if video else None,
+        # The 16:9 video thumbnail first (the field is a thumbnail), else the square cover art.
+        "thumbnail_url": thumb or f.get("cover_url"),
+        "singers": rows(f["singers"]), "artists": rows(artists[:MAX_PEOPLE]),
+        "genres": f["genres"], "languages": f["languages"],
+        "notes": notes, "report": report,
+    }
+
+
+@router.post("/song-writer")
+async def song_writer(request: Request, x_ai_writer_secret: str = Header(default="")):
+    if not cel.AI_WRITER_SECRET or x_ai_writer_secret != cel.AI_WRITER_SECRET:
+        return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
+    body = await request.json()
+    name = _c(body.get("name") or body.get("title"), 200)
+    if not name:
+        return JSONResponse({"ok": False, "error": "song title or YouTube link is required"}, status_code=400)
+    language = "hi" if str(body.get("language") or "").lower() in ("hi", "hindi") else "en"
+    try:
+        result = await asyncio.wait_for(write_song(name, language, str(body.get("instructions") or "")),
+                                        timeout=TOTAL_BUDGET_SECONDS)
+    except asyncio.TimeoutError:
+        return JSONResponse({"ok": False, "error": "timed out"}, status_code=504)
+    except Exception as e:  # noqa: BLE001
+        log.exception("[song] failed")
+        return JSONResponse({"ok": False, "error": str(e)[:300]}, status_code=502)
+    return result if result.get("ok") else JSONResponse(result, status_code=404)
