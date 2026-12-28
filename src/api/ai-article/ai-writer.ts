@@ -30,6 +30,8 @@ const toInput = (body: any): GenerateInput => ({
   format: String(body?.format ?? '').trim() || 'SEO article',
   instructions: String(body?.instructions ?? '').trim() || undefined,
   author: body?.author || null,
+  // also write the other language's version (English <-> Hindi); on unless the form switches it off
+  pair: !(body?.pair === false || body?.pair === 'false'),
 });
 
 const errorText = (error: any) => error?.message || 'Something went wrong';
@@ -91,7 +93,7 @@ const routes = (strapi: Core.Strapi) => [
     handler: async (ctx: any) => {
       const drafts = await strapi.documents(UID).findMany({
         status: 'draft',
-        fields: ['h1', 'slug', 'generation_status', 'generation_error', 'editor_notes', 'generation_input', 'updatedAt', 'article_document_id'],
+        fields: ['h1', 'slug', 'generation_status', 'generation_error', 'editor_notes', 'generation_input', 'updatedAt', 'article_document_id', 'language', 'pair_document_id'] as any,
         populate: { author: { fields: ['name'] } },
         sort: 'createdAt:desc',
         limit: 25,
