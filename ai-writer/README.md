@@ -136,3 +136,16 @@ verified, fact-check and SEO audit status). The full research metadata is in `ru
 - `song_singer` = who sings; `song_artists` = composer, then lyricist. The category is linked only when clear (Bollywood...);
   trending and author are left to the editor. Genres come from the ones Strapi already has.
 - Tests: `python test_song.py` here; `node tests/song-e2e/run.cjs` from the Strapi folder.
+
+## Series & Shows automation (`series.py`, Strapi admin → Series & Shows Automation)
+- `POST /series-writer` (same secret header), body `{ "kind": "web-series" | "show" | "web-show", "name", "language", "instructions", "write_text" }`.
+  `name` is a TMDB TV ID, an IMDb ID (tt…), a link or a title (`Panchayat (2020)`). One research run returns an English and a
+  Hindi version (`language: "en"` or `"hi"` returns only that one).
+- Sources: TMDB (`TMDB_API_KEY`), TVmaze (no key; facts only), OMDb (`OMDB_API_KEY`, optional: IMDb rating, 1,000 requests a day).
+  TMDB and TVmaze are compared: differences are `CHECK` notes, what no source has is `MISSING`. Without TMDB, TVmaze is used alone.
+- Hindi text: TMDB's Hindi first, the rest is translated by OpenAI (`OPENAI_API_KEY`). Without the key it stays empty.
+- `write_text: true`: OpenAI writes a longer description from the same facts, in both languages.
+- Strapi saves drafts only (`src/utils/series-automation.ts`): existing values are kept unless "overwrite" is on. Awards are not filled.
+- Credit needed on the public site: TMDB (logo and "This product uses the TMDB API but is not endorsed or certified by TMDB."),
+  JustWatch (source of TMDB's streaming data) and TVmaze (CC BY-SA).
+- Tests: `python test_series.py` here; `node tests/series-e2e/run.cjs web-series` (`show`, `web-show`) from the Strapi folder.
