@@ -2020,6 +2020,7 @@ export interface ApiShowShow extends Struct.CollectionTypeSchema {
     tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
     tagline: Schema.Attribute.String;
     title: Schema.Attribute.String;
+    imdb_id: Schema.Attribute.String;
     tmdb_id: Schema.Attribute.String;
     total_votes: Schema.Attribute.String;
     trailer_id: Schema.Attribute.String;
@@ -2592,6 +2593,7 @@ export interface ApiWebSeriesWebSeries extends Struct.CollectionTypeSchema {
     firstPublishedAt: Schema.Attribute.DateTime;
     gallery: Schema.Attribute.Component<'web-series.season-gallery', true>;
     genres: Schema.Attribute.Relation<'manyToMany', 'api::genre.genre'>;
+    tmdb_id: Schema.Attribute.String;
     imdb_id: Schema.Attribute.String;
     language: Schema.Attribute.Enumeration<['en', 'hi']> &
       Schema.Attribute.DefaultTo<'en'>;
@@ -2780,6 +2782,7 @@ export interface ApiWebShowWebShow extends Struct.CollectionTypeSchema {
     tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
     tagline: Schema.Attribute.String;
     title: Schema.Attribute.String;
+    imdb_id: Schema.Attribute.String;
     tmdb_id: Schema.Attribute.String;
     total_seasons: Schema.Attribute.Integer;
     total_votes: Schema.Attribute.String;

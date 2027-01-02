@@ -132,6 +132,9 @@ app.include_router(movie_router)
 # Song automation (song.py): POST /song-writer
 from song import router as song_router  # noqa: E402
 app.include_router(song_router)
+# Web series / TV show / web show automation (series.py): POST /series-writer
+from series import router as series_router  # noqa: E402
+app.include_router(series_router)
 
 class WriterError(Exception):
     """An error with a message meant for the Strapi admin."""

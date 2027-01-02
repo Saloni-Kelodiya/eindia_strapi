@@ -1,6 +1,6 @@
 import type { StrapiApp } from '@strapi/strapi/admin';
 // Each automation has its own sidebar icon (Feather belongs to the Content Manager).
-import { Crown, MusicNotes, Pencil, Play, User } from '@strapi/icons';
+import { Crown, MusicNotes, Pencil, Play, Television, User } from '@strapi/icons';
 
 export default {
   config: {
@@ -49,6 +49,15 @@ export default {
       icon: MusicNotes,
       intlLabel: { id: 'song-writer.menu', defaultMessage: 'Song Automation' },
       Component: () => import('./pages/SongWriter'),
+      permissions: [],
+    });
+
+    // Web series / TV shows / web shows: TMDB ID / IMDb ID / title → English draft + Hindi draft
+    app.addMenuLink({
+      to: 'series-writer',
+      icon: Television,
+      intlLabel: { id: 'series-writer.menu', defaultMessage: 'Series & Shows Automation' },
+      Component: () => import('./pages/SeriesWriter'),
       permissions: [],
     });
   },

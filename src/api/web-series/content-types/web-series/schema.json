@@ -167,6 +167,9 @@
     },
     "imdb_id": {
       "type": "string"
+    },
+    "tmdb_id": {
+      "type": "string"
     }
   }
 }
