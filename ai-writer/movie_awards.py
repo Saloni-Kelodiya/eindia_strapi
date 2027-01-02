@@ -251,6 +251,7 @@ COLS = {
     "category": re.compile(r"categor", re.I),
     "recipient": re.compile(r"recipient|nominee|winner|honoree|nominated work|\bwork\b|\bfilm\b", re.I),
     "result": re.compile(r"result|outcome|status", re.I),
+    "season": re.compile(r"^seasons?$", re.I),
 }
 
 
@@ -340,6 +341,8 @@ def parse_award_tables(html: str, url: str) -> list[dict]:
                 if rx.search(h) and n not in idx.values():
                     if key == "date" and "categor" in h:
                         continue
+                    if key == "ceremony" and "award" not in h and COLS["date"].search(h):
+                        continue               # "Date of ceremony" is a date, not the award's name
                     idx[key] = n
                     break
         if "category" not in idx or "result" not in idx:
@@ -358,7 +361,8 @@ def parse_award_tables(html: str, url: str) -> list[dict]:
             rows.append({"ceremony": ceremony, "category": r[idx["category"]],
                          "recipient": r[idx["recipient"]] if "recipient" in idx else "",
                          "year": (r[idx["date"]] if "date" in idx else "") or ceremony,
-                         "result": result, "source_url": url})
+                         "result": result, "source_url": url,
+                         "season": r[idx["season"]] if "season" in idx else ""})
     return rows
 
 

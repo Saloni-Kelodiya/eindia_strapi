@@ -5,6 +5,7 @@ Facts come only from free sources:
   2. TVmaze (no key): second source. Fills gaps (episode names, dates, runtimes, cast) and is compared with TMDB.
      It is the only source when TMDB does not answer. Only its facts are used: no texts, no images.
   3. OMDb (optional, OMDB_API_KEY + IMDb ID): IMDb rating and votes.
+  4. Wikipedia (no key): awards, from the award tables of the series' own article (series_awards.py).
 Where two sources differ the TMDB value is kept and a CHECK note shows both. What no source has stays empty and
 is listed as MISSING. Nothing is guessed.
 
@@ -33,6 +34,7 @@ from fastapi.responses import JSONResponse
 import celebrity as cel
 import movie as mv
 import movie_awards as ma
+import series_awards as sa
 from hindi import to_hindi
 from seo_meta import nice_date
 
@@ -50,7 +52,7 @@ META_LIMIT = 150                     # web show schema limit, used for all three
 TMDB_PARALLEL = 5
 TOTAL_BUDGET_SECONDS = 600
 HINDI_BATCH_CHARS, HINDI_MAX_BATCHES, HINDI_PARALLEL = 4000, 40, 4
-RETRY_WAIT = 2.0
+RETRY_WAIT, MAX_RETRY_WAIT = 2.0, 30
 
 # TMDB job -> crew role in Strapi (components/crew-celebrity). Other jobs (e.g. Executive Producer) are left out.
 JOB_ROLE = {"director": "Director", "writer": "Writer", "screenplay": "Writer", "story": "Writer", "teleplay": "Writer",
@@ -75,12 +77,13 @@ class SourceDown(Exception):
     """The source did not answer (not the same as: it does not know this title)."""
 
 
-async def get_json(client: httpx.AsyncClient, url: str, params: dict | None = None) -> Any:
+async def get_json(client: httpx.AsyncClient, url: str, params: dict | None = None, headers: dict | None = None) -> Any:
     """JSON, or None for 404. Busy / server errors are retried, then SourceDown."""
     problem = ""
     for attempt in range(3):
+        wait = RETRY_WAIT * (attempt + 1)
         try:
-            r = await client.get(url, params=params, timeout=20)
+            r = await client.get(url, params=params, headers=headers, timeout=20)
             if r.status_code == 200:
                 return r.json()
             if r.status_code == 404:
@@ -88,10 +91,12 @@ async def get_json(client: httpx.AsyncClient, url: str, params: dict | None = No
             problem = f"HTTP {r.status_code}"
             if r.status_code < 500 and r.status_code != 429:
                 break
+            if r.headers.get("retry-after", "").isdigit():      # the source says how long to wait
+                wait = max(wait, min(int(r.headers["retry-after"]) + 1, MAX_RETRY_WAIT))
         except (httpx.HTTPError, ValueError) as e:
             problem = type(e).__name__          # never the URL: it holds the key
         if attempt < 2:
-            await asyncio.sleep(RETRY_WAIT * (attempt + 1))
+            await asyncio.sleep(wait)
     raise SourceDown(problem)
 
 
@@ -428,6 +433,28 @@ async def omdb_rating(client: httpx.AsyncClient, imdb_id: str | None, notes: lis
     return {"rating": rating, "total_votes": int(votes) if votes else None}
 
 
+async def wikipedia_awards(client: httpx.AsyncClient, f: dict, notes: list[str]) -> str | None:
+    async def wiki(**params: Any) -> dict:
+        code = ""
+        for attempt in range(2):                 # "too busy" can also come as a normal answer
+            if attempt:
+                await asyncio.sleep(RETRY_WAIT * 2)
+            d = await get_json(client, ma.WIKI_API, {"format": "json", "formatversion": 2, **params}, ma.WIKI_HEADERS) or {}
+            code = (d.get("error") or {}).get("code")
+            if not code or code == "missingtitle":
+                return d
+        raise SourceDown(code)
+
+    try:
+        return await sa.add_awards(wiki, f, notes)
+    except SourceDown as e:
+        notes.append(f"CHECK Wikipedia did not answer ({e}): awards were not checked, run again to add them")
+    except Exception as e:  # noqa: BLE001  an odd table must not lose the whole entry
+        log.exception("[series] awards failed")
+        notes.append(f"CHECK awards could not be read from Wikipedia ({cel._err(e)})")
+    return None
+
+
 # ---------------------------------------------------------------- page text from facts (no AI)
 
 def lead_cast(f: dict, n: int = 3) -> list[str]:
@@ -566,7 +593,10 @@ async def in_hindi(client: httpx.AsyncClient, f: dict, notes: list[str]) -> tupl
              *((e, "title") for e in episodes), *((e, "description") for e in episodes)]
     people = [p for s in h["seasons"] for k in ("cast", "crew") for p in s.get(k) or []]
     names = list(dict.fromkeys(t for p in people for t in (p["name"], p.get("character")) if t))
-    short = [*([] if h.get("title_hi") else [h["title"]]), *h["genres"], *names]
+    awards = [a for s in h["seasons"] for a in s.get("awards") or []]
+    winners = [n for a in awards for n in a["award_winnerName"].split(", ") if n != h["title"]]
+    short = list(dict.fromkeys([*([] if h.get("title_hi") else [h["title"]]), *h["genres"], *names, *winners,
+                                *(a[k] for a in awards for k in ("award_organization", "award_category"))]))
     chunks = [short[i:i + 80] for i in range(0, len(short), 80)]
     tr, *parts = await asyncio.gather(
         translate(client, [d.get(k) for d, k in slots if d.get(k) and not d.get(f"{k}_hi")], notes),
@@ -589,6 +619,10 @@ async def in_hindi(client: httpx.AsyncClient, f: dict, notes: list[str]) -> tupl
         notes.append("CHECK no Hindi title found: the English title is used")
     elif not h.get("title_hi"):
         notes.append(f"CHECK the Hindi title \"{title}\" was written by AI (TMDB has none)")
+    for a in awards:
+        a["award_winnerName"] = ", ".join(title if n == h["title"] else short_hi.get(n, n) for n in a["award_winnerName"].split(", "))
+        for k in ("award_organization", "award_category"):
+            a[k] = short_hi.get(a[k], a[k])
     return h, title
 
 
@@ -651,7 +685,9 @@ async def write_series(name: str, kind: str, languages: list[str], instructions:
             f.setdefault(k, [])
         if not f["ott"] and (z or {}).get("channel_platform"):
             notes.append(f"CHECK India OTT not found; TVmaze lists {z['channel_platform']} as the original platform (not saved)")
-        imdb = await omdb_rating(client, f.get("imdb_id"), notes)
+        imdb, awards_url = await asyncio.gather(omdb_rating(client, f.get("imdb_id"), notes), wikipedia_awards(client, f, notes))
+        if awards_url:
+            urls.append(awards_url)
         f.update(imdb)
         if f.get("rating"):
             notes.append(f"Rating {f['rating']} is from {'IMDb (OMDb)' if imdb else 'TMDB'}")
@@ -664,7 +700,7 @@ async def write_series(name: str, kind: str, languages: list[str], instructions:
             notes.append(f"MISSING (no source has it): {', '.join(missing)}")
         versions = await asyncio.gather(*(version(client, f, kind, lang, instructions, write_text) for lang in languages))
     return {"ok": True, "versions": versions, "notes": notes,
-            "report": {"source": source + (" + OMDb" if imdb else ""), "sources": urls, "seconds": round(time.monotonic() - started, 1)}}
+            "report": {"source": source + (" + OMDb" if imdb else "") + (" + Wikipedia" if awards_url else ""), "sources": urls, "seconds": round(time.monotonic() - started, 1)}}
 
 
 @router.post("/series-writer")

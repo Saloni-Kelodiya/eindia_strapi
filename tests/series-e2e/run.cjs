@@ -29,6 +29,7 @@ const version = (language) => {
     seasons: Array.from({ length: seasonCount }, (_, i) => i + 1).map((n) => ({
       season_number: n, season_description: t('Season text', 'सीज़न विवरण'), season_releaseDate: '2018-11-16', season_episodes: 2, season_rating: 8, season_trailer: 'st', platform: 'Netflix', watch_status: 'Subscription',
       cast: [{ name: 'Lead Star', name_en: 'Lead Star', character: 'Guddu', tmdb_id: '1', photo_url: 'https://img.test/l.jpg' }],
+      awards: [{ award_organization: t('iReel Awards', 'आईरील अवॉर्ड्स'), award_category: t('Best Actor', 'सर्वश्रेष्ठ अभिनेता'), award_winnerName: t('Lead Star', 'लीड स्टार'), award_year: `${2018 + n}`, won: n === 1 }],
       crew: [{ name: 'Maker', role: 'Makeup Artist', tmdb_id: '2', photo_url: null }],
       episodes_list: [1, 2].map((k) => ({ episodes_number: k, title: t(`Ep ${k}`, `एपिसोड ${k}`), title_en: `Ep ${k}`, description: '', duration: '45 min', release_date: '2018-11-16', rating: 8, image_url: `https://img.test/s${n}e${k}.jpg` })),
     })),
@@ -55,7 +56,7 @@ const version = (language) => {
   const C = attrs.categories ? 'categories' : 'category';
   const W = attrs.watchingPlatform ? 'watchingPlatform' : 'watching_platform';
   const populate = { [C]: true, [W]: true, genres: true, languages: true, tag: true, poster: true, backdrop_poster: true, faqs: true, gallery: { populate: ['image'] },
-    [S]: { populate: { cast: { populate: ['image', 'celebrities_profiles'] }, crew: true, episodes_list: { populate: ['image'] }, season_reviews: true } } };
+    [S]: { populate: { cast: { populate: ['image', 'celebrities_profiles'] }, crew: true, awards: true, episodes_list: { populate: ['image'] }, season_reviews: true } } };
   const docs = strapi.documents(uid);
   const load = (documentId, status = 'draft') => docs.findOne({ documentId, status, populate });
   const names = (v) => [].concat(v || []).map((x) => x.name || x.language);
@@ -87,12 +88,14 @@ const version = (language) => {
     if (kind === 'show') assert.ok(e.realeaseDate === '2018-11-16' && e.releasedate === '2018-11-16');
   }
   assert.deepEqual([en[S][0].cast[0].celebrities_profiles[0].language, hi[S][0].cast[0].celebrities_profiles[0].language, hi[S][0].cast[0].realName], ['en', 'hi', 'लीड स्टार']);
+  const award = (s) => s.awards.map((a) => [a.award_organization, a.award_category, a.award_winnerName, a.award_year, a.won]);
+  assert.deepEqual([award(en[S][0]), award(en[S][1]), award(hi[S][0])], [[['iReel Awards', 'Best Actor', 'Lead Star', '2019', true]], [['iReel Awards', 'Best Actor', 'Lead Star', '2020', false]], [['आईरील अवॉर्ड्स', 'सर्वश्रेष्ठ अभिनेता', 'लीड स्टार', '2019', true]]]);
   assert.equal(en[S][0].season_reviews[0].rating, 9);          // 8.5 no longer stops the save
   assert.equal(images, 8, 'each photo is uploaded once for both entries');
 
   // 2) editor changes survive a save, a publish and another run; nothing is fetched again by saving
   images = 0;
-  await docs.update({ documentId: enId, data: { tmdb_id: '77', title: 'Editor title', description: 'Editor text', [S]: en[S].map((s) => ({ id: s.id, ...(s.season_number === 1 ? { platform: 'Zee5', season_trailer: 'mine' } : {}) })) } });
+  await docs.update({ documentId: enId, data: { tmdb_id: '77', title: 'Editor title', description: 'Editor text', [S]: en[S].map((s) => ({ id: s.id, ...(s.season_number === 1 ? { platform: 'Zee5', season_trailer: 'mine', awards: [{ award_organization: 'iReel Awards', award_category: 'Best Actor', award_winnerName: 'Lead Star', award_year: '2020' }] } : { awards: [] }) })) } });
   await docs.publish({ documentId: enId });
   await docs.publish({ documentId: hiId });
   await wait(2500);
@@ -105,6 +108,7 @@ const version = (language) => {
   const after = await load(enId);
   assert.deepEqual([after.title, after.description, after[S].length, after[S][0].platform, after[S][0].season_trailer, after[S][0].episodes_list.length, !!after[S][0].cast[0].image, after[S][2].season_number],
     ['Editor title', 'Editor text', 3, 'Zee5', 'mine', 2, true, 3]);
+  assert.deepEqual(after[S].map((s) => s.awards.map((a) => a.award_year)), [['2020'], [], ['2021']], 'editor awards stay, a moved award is not added twice');
   assert.equal(images, 3, 'only the new season: one cast photo, two stills');
   assert.equal((await docs.findMany({})).length, 2);
 
@@ -118,6 +122,7 @@ const version = (language) => {
   await finish({ name: '77', overwrite: true });
   const over = await load(enId);
   assert.deepEqual([over.title, over[S].length, over[S][0].platform, over[S][0].episodes_list.length, over.slug], ['Mirzapur', 3, 'Netflix', 2, 'mirzapur']);
+  assert.deepEqual(over[S].map((s) => s.awards.map((a) => a.award_year)), [['2019'], ['2020'], ['2021']]);
   const bad = await finish({ name: 'missing' });
   assert.deepEqual([bad.state, bad.error], ['error', 'Not found']);
   assert.throws(() => startSeriesJob(strapi, { kind: 'toString', name: 'x' }));
