@@ -185,6 +185,8 @@ export interface MovieElementsAward extends Struct.ComponentSchema {
     category: Schema.Attribute.String;
     iconType: Schema.Attribute.Enumeration<['gold', 'silver']>;
     name: Schema.Attribute.String;
+    sourceName: Schema.Attribute.String;
+    sourceUrl: Schema.Attribute.String;
     title: Schema.Attribute.String;
     year: Schema.Attribute.BigInteger;
   };
@@ -312,6 +314,10 @@ export interface MovieElementsPlatform extends Struct.ComponentSchema {
     name: Schema.Attribute.Enumeration<
       [
         'YouTube',
+        'Spotify',
+        'Apple Music',
+        'Jiosaavn',
+        'Gaana',
         'Netflix',
         'Amazon Prime Video',
         'Disney+',

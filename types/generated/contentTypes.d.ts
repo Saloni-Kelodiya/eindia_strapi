@@ -1429,6 +1429,7 @@ export interface ApiMovieMovie extends Struct.CollectionTypeSchema {
       'manyToMany',
       'api::celebrities-profile.celebrities-profile'
     >;
+    certification: Schema.Attribute.String;
     country: Schema.Attribute.String;
     createdAt: Schema.Attribute.DateTime;
     createdBy: Schema.Attribute.Relation<'oneToOne', 'admin::user'> &
@@ -1436,15 +1437,24 @@ export interface ApiMovieMovie extends Struct.CollectionTypeSchema {
     crewMembers: Schema.Attribute.Component<'movie-elements.crewmember', true>;
     description: Schema.Attribute.RichText;
     duration: Schema.Attribute.String;
+    enrichment_sources: Schema.Attribute.JSON;
+    enrichment_status: Schema.Attribute.Enumeration<
+      ['pending', 'partial', 'completed', 'failed']
+    > &
+      Schema.Attribute.DefaultTo<'pending'>;
     faqs: Schema.Attribute.Component<'web-series.faqs', true>;
     firstPublishedAt: Schema.Attribute.DateTime;
     genres: Schema.Attribute.Relation<'manyToMany', 'api::genre.genre'>;
+    imdb_id: Schema.Attribute.String;
+    imdb_rating: Schema.Attribute.Decimal;
+    imdb_votes: Schema.Attribute.Integer;
     language: Schema.Attribute.Enumeration<['en', 'hi']> &
       Schema.Attribute.DefaultTo<'en'>;
     languages: Schema.Attribute.Relation<
       'manyToMany',
       'api::language.language'
     >;
+    last_enriched_at: Schema.Attribute.DateTime;
     locale: Schema.Attribute.String & Schema.Attribute.Private;
     localizations: Schema.Attribute.Relation<'oneToMany', 'api::movie.movie'> &
       Schema.Attribute.Private;
@@ -1452,6 +1462,7 @@ export interface ApiMovieMovie extends Struct.CollectionTypeSchema {
       Schema.Attribute.SetMinMaxLength<{
         maxLength: 160;
       }>;
+    metascore: Schema.Attribute.Integer;
     movie_review: Schema.Attribute.Component<
       'movie-elements.movie-review',
       true
@@ -1476,6 +1487,7 @@ export interface ApiMovieMovie extends Struct.CollectionTypeSchema {
     releaseDate: Schema.Attribute.Date & Schema.Attribute.Required;
     releaseType: Schema.Attribute.Enumeration<['upcoming', 'released']> &
       Schema.Attribute.DefaultTo<'released'>;
+    rotten_tomatoes_rating: Schema.Attribute.String;
     similarMovies: Schema.Attribute.Relation<'oneToMany', 'api::movie.movie'>;
     slug: Schema.Attribute.UID<'title'>;
     tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
@@ -1492,6 +1504,8 @@ export interface ApiMovieMovie extends Struct.CollectionTypeSchema {
       'movie-elements.where-to-watch',
       true
     >;
+    wikidata_facts: Schema.Attribute.JSON;
+    wikidata_id: Schema.Attribute.String;
   };
 }
 
@@ -2006,6 +2020,7 @@ export interface ApiShowShow extends Struct.CollectionTypeSchema {
     tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
     tagline: Schema.Attribute.String;
     title: Schema.Attribute.String;
+    imdb_id: Schema.Attribute.String;
     tmdb_id: Schema.Attribute.String;
     total_votes: Schema.Attribute.String;
     trailer_id: Schema.Attribute.String;
@@ -2578,6 +2593,7 @@ export interface ApiWebSeriesWebSeries extends Struct.CollectionTypeSchema {
     firstPublishedAt: Schema.Attribute.DateTime;
     gallery: Schema.Attribute.Component<'web-series.season-gallery', true>;
     genres: Schema.Attribute.Relation<'manyToMany', 'api::genre.genre'>;
+    tmdb_id: Schema.Attribute.String;
     imdb_id: Schema.Attribute.String;
     language: Schema.Attribute.Enumeration<['en', 'hi']> &
       Schema.Attribute.DefaultTo<'en'>;
@@ -2766,6 +2782,7 @@ export interface ApiWebShowWebShow extends Struct.CollectionTypeSchema {
     tag: Schema.Attribute.Relation<'oneToOne', 'api::tag.tag'>;
     tagline: Schema.Attribute.String;
     title: Schema.Attribute.String;
+    imdb_id: Schema.Attribute.String;
     tmdb_id: Schema.Attribute.String;
     total_seasons: Schema.Attribute.Integer;
     total_votes: Schema.Attribute.String;

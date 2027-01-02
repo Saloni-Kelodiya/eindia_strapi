@@ -204,6 +204,9 @@
       "type": "component",
       "component": "web-series.faqs",
       "repeatable": true
+    },
+    "imdb_id": {
+      "type": "string"
     }
   }
 }

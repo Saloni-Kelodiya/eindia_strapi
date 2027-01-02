@@ -1,6 +1,7 @@
 // AI Article ka "blocks" content wapas Markdown me (Article.body richtext / React Markdown ke liye).
 // markdown-to-blocks.ts ka ulta: headings, paragraphs, lists, quotes, code, images, links aur
-// tables (code block, language 'table') sab pure Markdown ban jaate hain - koi raw HTML nahi.
+// tables (code block, language 'table') sab pure Markdown ban jaate hain. Sirf 'embed' code block
+// (official Instagram / X post) raw HTML ki tarah body me jaata hai.
 
 type Node = Record<string, any>;
 
@@ -46,7 +47,10 @@ export const blocksToMarkdown = (blocks: Node[] = []): string =>
             .join('\n');
         case 'code': {
           const text = (block.children || []).map((child: Node) => child.text || '').join('');
-          return block.language === 'table' ? text : '```' + (block.language || '') + '\n' + text + '\n```';
+          // 'table' = Markdown table, 'embed' = Instagram / X embed HTML: both go into the body as they are
+          return block.language === 'table' || block.language === 'embed'
+            ? text
+            : '```' + (block.language || '') + '\n' + text + '\n```';
         }
         case 'image':
           return block.image?.url ? `![${block.image.alternativeText || ''}](${block.image.url})` : '';

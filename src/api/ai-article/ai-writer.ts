@@ -15,11 +15,22 @@ const parseList = (value: unknown): string[] => {
     .filter(Boolean);
 };
 
+const DEVANAGARI = /[\u0900-\u097F]/;
+
+/** A Hindi keyword / H1 with "also write the other version" on = the main article is Hindi, the twin English
+ * (the form's Language field stays "English" by default, and the Hindi title then gave two Hindi articles). */
+const mainLanguage = (body: any) => {
+  const chosen = String(body?.language ?? '').trim() || 'English';
+  const pair = !(body?.pair === false || body?.pair === 'false');
+  const hindiText = DEVANAGARI.test(`${body?.keyword ?? ''} ${body?.h1 ?? ''}`);
+  return pair && hindiText && /^(en|english)$/i.test(chosen) ? 'Hindi' : chosen;
+};
+
 const toInput = (body: any): GenerateInput => ({
   keyword: String(body?.keyword ?? '').trim(),
   h1: String(body?.h1 ?? '').trim() || undefined,
   location: String(body?.location ?? '').trim() || 'India',
-  language: String(body?.language ?? '').trim() || 'English',
+  language: mainLanguage(body),
   device: body?.device === 'mobile' ? 'mobile' : 'desktop',
   word_count: Math.min(Math.max(Number(body?.word_count) || 1050, 300), 6000),
   content_type: body?.content_type === 'news' ? 'news' : 'article',
@@ -30,6 +41,8 @@ const toInput = (body: any): GenerateInput => ({
   format: String(body?.format ?? '').trim() || 'SEO article',
   instructions: String(body?.instructions ?? '').trim() || undefined,
   author: body?.author || null,
+  // also write the other language's version (English <-> Hindi); on unless the form switches it off
+  pair: !(body?.pair === false || body?.pair === 'false'),
 });
 
 const errorText = (error: any) => error?.message || 'Something went wrong';
@@ -91,7 +104,7 @@ const routes = (strapi: Core.Strapi) => [
     handler: async (ctx: any) => {
       const drafts = await strapi.documents(UID).findMany({
         status: 'draft',
-        fields: ['h1', 'slug', 'generation_status', 'generation_error', 'editor_notes', 'generation_input', 'updatedAt', 'article_document_id'],
+        fields: ['h1', 'slug', 'generation_status', 'generation_error', 'editor_notes', 'generation_input', 'updatedAt', 'article_document_id', 'language', 'pair_document_id'] as any,
         populate: { author: { fields: ['name'] } },
         sort: 'createdAt:desc',
         limit: 25,

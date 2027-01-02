@@ -30,6 +30,12 @@
     },
     "name": {
       "type": "string"
+    },
+    "sourceName": {
+      "type": "string"
+    },
+    "sourceUrl": {
+      "type": "string"
     }
   },
   "config": {}

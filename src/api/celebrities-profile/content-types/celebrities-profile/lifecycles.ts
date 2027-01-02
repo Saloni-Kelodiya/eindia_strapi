@@ -38,11 +38,18 @@ const tmdbApi = axios.create({
   httpsAgent: new https.Agent({ keepAlive: true, family: 4 }),
 });
 
-// Boot par hi pata chal jaaye ki is server se TMDB reachable hai ya nahi
+// Lightweight startup connectivity check using Node's built-in fetch.
+// This avoids Axios' short 10s timeout causing false ECONNABORTED warnings.
 if (TMDB_API_KEY) {
-  tmdbApi.get(`${TMDB_BASE_URL}/configuration?api_key=${TMDB_API_KEY}`, { timeout: 10000 })
-    .then(() => console.log('✅ TMDB API reachable'))
-    .catch((e: any) => console.error(`❌ TMDB API reachable NAHI (${e.response?.status || e.code || e.message}) -> is server/network se sync nahi chalega`));
+  void fetch(`${TMDB_BASE_URL}/configuration?api_key=${TMDB_API_KEY}`, {
+    signal: AbortSignal.timeout(20000),
+    headers: { Accept: 'application/json' },
+  })
+    .then((response) => {
+      if (!response.ok) throw new Error(`TMDB HTTP ${response.status}`);
+      console.log('✅ TMDB API reachable');
+    })
+    .catch((e: any) => console.error(`❌ TMDB connectivity check failed (${e.code || e.message})`));
 }
 
 // ==========================================

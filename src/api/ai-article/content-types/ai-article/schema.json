@@ -122,6 +122,9 @@
     "tags": {
       "type": "text"
     },
+    "tag_hindi": {
+      "type": "json"
+    },
     "genres": {
       "type": "text"
     },
@@ -158,6 +161,9 @@
     },
     "learned_at": {
       "type": "datetime"
+    },
+    "pair_document_id": {
+      "type": "string"
     }
   }
 }

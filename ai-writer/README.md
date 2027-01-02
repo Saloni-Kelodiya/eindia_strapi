@@ -123,3 +123,32 @@ verified, fact-check and SEO audit status). The full research metadata is in `ru
 - Rule audit in code (see rules.md Part A): independence check before writing (single-outlet
   "confirmed" facts become "reported"), AI-phrase / SEO / structure checks after writing (failures
   trigger the rewrite), and a "Rule audit: X/14" line in the editor notes.
+
+## Song automation (`song.py`, Strapi admin → Song Automation)
+- `POST /song-writer` (same secret header), body `{ "name", "language", "instructions" }`. It researches the
+  song once and returns an English and a Hindi version (`language: "en"` or `"hi"` returns only that one). `name` is a title,
+  `Title - Film`, `Title - Singer` or a YouTube link.
+- Sources: iTunes Search API (no key), the Wikipedia song / film page (track listing), YouTube oEmbed, and at most 4 web
+  searches (credits, video, then Spotify / JioSaavn / Gaana links; Apple Music comes from iTunes). AI fills only gaps; a name that no source contains is dropped. Lyrics are never quoted.
+- Body = the format of the live song pages: 70-130 words, plain paragraphs, no headings, song and film / album in bold.
+  `house_body` enforces it in both languages, so asking for headings in the instructions has no effect.
+- Uses the keys the other automations already use: `OPENAI_API_KEY`, `SERPER_API_KEY` / `SERPAPI_KEYS`, `AI_WRITER_SECRET`.
+- `song_singer` = who sings; `song_artists` = composer, then lyricist. The category is linked only when clear (Bollywood...);
+  trending and author are left to the editor. Genres come from the ones Strapi already has.
+- Tests: `python test_song.py` here; `node tests/song-e2e/run.cjs` from the Strapi folder.
+
+## Series & Shows automation (`series.py`, Strapi admin → Series & Shows Automation)
+- `POST /series-writer` (same secret header), body `{ "kind": "web-series" | "show" | "web-show", "name", "language", "instructions", "write_text" }`.
+  `name` is a TMDB TV ID, an IMDb ID (tt…), a link or a title (`Panchayat (2020)`). One research run returns an English and a
+  Hindi version (`language: "en"` or `"hi"` returns only that one).
+- Sources: TMDB (`TMDB_API_KEY`), TVmaze (no key; facts only), OMDb (`OMDB_API_KEY`, optional: IMDb rating, 1,000 requests a day).
+  TMDB and TVmaze are compared: differences are `CHECK` notes, what no source has is `MISSING`. Without TMDB, TVmaze is used alone.
+- Hindi text: TMDB's Hindi first, the rest is translated by OpenAI (`OPENAI_API_KEY`). Without the key it stays empty.
+- `write_text: true`: OpenAI writes a longer description from the same facts, in both languages.
+- Strapi saves drafts only (`src/utils/series-automation.ts`): existing values are kept unless "overwrite" is on.
+- Awards (`series_awards.py`) come from the award tables of the series' own Wikipedia article (no key, no AI). The article must link to the
+  same IMDb ID. Without a table the awards stay empty and the notes say `MISSING awards`. Strapi keeps awards per season: a row without a
+  season goes to the newest season released before the ceremony, with a `CHECK` note.
+- Credit needed on the public site: TMDB (logo and "This product uses the TMDB API but is not endorsed or certified by TMDB."),
+  JustWatch (source of TMDB's streaming data) TVmaze (CC BY-SA) and Wikipedia (CC BY-SA, awards).
+- Tests: `python test_series.py` here; `node tests/series-e2e/run.cjs web-series` (`show`, `web-show`) from the Strapi folder.

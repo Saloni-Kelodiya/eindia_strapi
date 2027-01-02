@@ -3,6 +3,7 @@ import { Route, Routes, useNavigate } from 'react-router-dom';
 import { Layouts, Page, useFetchClient, useNotification } from '@strapi/strapi/admin';
 import {
   Badge,
+  Checkbox,
   Box,
   Button,
   Combobox,
@@ -52,6 +53,8 @@ type AiArticle = {
   author?: { name: string } | null;
   published: boolean;
   articleDocumentId?: string | null;
+  language?: 'en' | 'hi' | null;
+  pair_document_id?: string | null;
   updatedAt: string;
 };
 
@@ -129,6 +132,8 @@ const EMPTY_FORM = {
   page_type: 'blog post',
   format: 'SEO article',
   instructions: '',
+  // also write the other language's version (English <-> Hindi) from the same research
+  pair: true,
 };
 
 const StatusBadge = ({ article }: { article: AiArticle }) => {
@@ -340,6 +345,17 @@ const Generator = () => {
                         />
                       </Field.Root>
                     </Grid.Item>
+                    <Grid.Item col={12} direction="column" alignItems="stretch">
+                      <Checkbox
+                        checked={form.pair}
+                        onCheckedChange={(v: boolean) => setForm((prev) => ({ ...prev, pair: !!v }))}
+                      >
+                        {/^(hi|hindi)$/i.test(form.language.trim()) ||
+                        (form.pair && /[\u0900-\u097F]/.test(`${form.keyword} ${form.h1}`))
+                          ? 'Also write the English version (same research, own title, slug and keywords) - Hindi keyword: the main article is Hindi'
+                          : 'Also write the Hindi version (same research, own title, slug and keywords)'}
+                      </Checkbox>
+                    </Grid.Item>
                     <Grid.Item col={6} direction="column" alignItems="stretch">
                       <Field.Root
                         name="content_type"
@@ -500,7 +516,15 @@ const Generator = () => {
                         <Tr key={article.documentId}>
                           <Td style={{ whiteSpace: 'normal', maxWidth: 360 }}>
                             <Flex direction="column" alignItems="flex-start" gap={1}>
-                              <Typography fontWeight="semiBold">{article.h1}</Typography>
+                              <Flex gap={2} alignItems="center">
+                                <Badge>{article.language === 'hi' ? 'HI' : 'EN'}</Badge>
+                                <Typography fontWeight="semiBold">{article.h1}</Typography>
+                              </Flex>
+                              {article.pair_document_id && (
+                                <Typography variant="pi" textColor="neutral600">
+                                  Linked {article.language === 'hi' ? 'English' : 'Hindi'} version in this list (alt_version)
+                                </Typography>
+                              )}
                               <Typography variant="pi" textColor="neutral600">
                                 {article.generation_input?.keyword}
                                 {article.author?.name ? ` · ${article.author.name}` : ''}
