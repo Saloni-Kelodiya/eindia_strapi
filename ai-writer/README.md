@@ -145,7 +145,10 @@ verified, fact-check and SEO audit status). The full research metadata is in `ru
   TMDB and TVmaze are compared: differences are `CHECK` notes, what no source has is `MISSING`. Without TMDB, TVmaze is used alone.
 - Hindi text: TMDB's Hindi first, the rest is translated by OpenAI (`OPENAI_API_KEY`). Without the key it stays empty.
 - `write_text: true`: OpenAI writes a longer description from the same facts, in both languages.
-- Strapi saves drafts only (`src/utils/series-automation.ts`): existing values are kept unless "overwrite" is on. Awards are not filled.
+- Strapi saves drafts only (`src/utils/series-automation.ts`): existing values are kept unless "overwrite" is on.
+- Awards (`series_awards.py`) come from the award tables of the series' own Wikipedia article (no key, no AI). The article must link to the
+  same IMDb ID. Without a table the awards stay empty and the notes say `MISSING awards`. Strapi keeps awards per season: a row without a
+  season goes to the newest season released before the ceremony, with a `CHECK` note.
 - Credit needed on the public site: TMDB (logo and "This product uses the TMDB API but is not endorsed or certified by TMDB."),
-  JustWatch (source of TMDB's streaming data) and TVmaze (CC BY-SA).
+  JustWatch (source of TMDB's streaming data) TVmaze (CC BY-SA) and Wikipedia (CC BY-SA, awards).
 - Tests: `python test_series.py` here; `node tests/series-e2e/run.cjs web-series` (`show`, `web-show`) from the Strapi folder.

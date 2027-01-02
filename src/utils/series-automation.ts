@@ -1,5 +1,5 @@
 // Web series, TV show and web show automation: asks the Python writer (ai-writer/series.py) for facts from
-// TMDB + TVmaze (+ OMDb), then CREATES or UPDATES two DRAFTS, English ("en") and Hindi ("hi"), from one request.
+// TMDB + TVmaze (+ OMDb, awards from Wikipedia), then CREATES or UPDATES two DRAFTS, English ("en") and Hindi ("hi"), from one request.
 //
 // Rules
 // - An existing entry is found by tmdb_id, imdb_id, slug or title, always within the same language.
@@ -7,7 +7,7 @@
 //   season keeps what the editor wrote, missing seasons and episodes are added.
 // - The entry is read again just before saving, so an edit made while photos were uploading is not lost.
 // - Slug: "<english-title>" and "<english-title>-hindi". Category: OTT / TV when that category exists.
-// - Never publishes. Never touches author, trending, awards or the site's own user reviews.
+// - Never publishes. Never touches author, trending or the site's own user reviews.
 // - Jobs run one at a time in the background: the page asks for progress, so no request can time out.
 
 import { randomUUID } from 'crypto';
@@ -161,7 +161,7 @@ const findTag = async (strapi: any, english: string, hindi: string | null) => {
 
 const buildSeasons = async (strapi: any, seasonAttrs: any, v: any, existing: any[], overwrite: boolean, base: string, photos: Photo[], notes: string[]) => {
   const comp = (key: string) => strapi.components[seasonAttrs[key].component].attributes;
-  const [castA, crewA, epA, reviewA] = ['cast', 'crew', 'episodes_list', 'season_reviews'].map(comp);
+  const [castA, crewA, epA, reviewA, awardA] = ['cast', 'crew', 'episodes_list', 'season_reviews', 'awards'].map(comp);
   const language = v.fields.language;
   const profiles = new Map<string, any>();
   const people = async (list: any[], attrs: any, limit: number, prefix: string) => {
@@ -191,6 +191,10 @@ const buildSeasons = async (strapi: any, seasonAttrs: any, v: any, existing: any
     notes.push('CHECK an existing season has no season number, so seasons were not changed: add the number and run again.');
     return { rows: null, profiles };
   }
+  // An award the editor moved to another season is not added a second time.
+  const awardKey = (a: any) => ['award_organization', 'award_category', 'award_winnerName', 'award_year'].map((k) => String(a[k] ?? '').trim().toLowerCase()).join('|');
+  const haveAwards = new Set(overwrite ? [] : existing.flatMap((s) => (s.awards || []).map(awardKey)));
+  const awardRows = (list: any[]) => (list || []).map((a) => fitRow(awardA, a)).filter((a) => !haveAwards.has(awardKey(a)));
   const out: any[] = [];
   let changed = false;
   const fresh = new Map<number, any>((v.seasons || []).map((s: any) => [s.season_number, s]));
@@ -201,10 +205,14 @@ const buildSeasons = async (strapi: any, seasonAttrs: any, v: any, existing: any
     if (!s) continue;
     fresh.delete(old.season_number);
     const before = photos.length;
-    const { cast, crew, episodes_list: episodes, season_number: n, ...plain } = s;
+    const { cast, crew, episodes_list: episodes, awards, season_number: n, ...plain } = s;
     for (const [k, value] of Object.entries(fitRow(seasonAttrs, plain))) if (overwrite || isEmpty(old[k])) row[k] = value;
     if (cast?.length && (overwrite || isEmpty(old.cast))) row.cast = await people(cast, castA, MAX_CAST_PHOTOS, `${base}-cast`);
     if (crew?.length && (overwrite || isEmpty(old.crew))) row.crew = await people(crew, crewA, MAX_CREW_PHOTOS, `${base}-crew`);
+    if (overwrite || isEmpty(old.awards)) {
+      const rows = awardRows(awards);
+      if (rows.length) row.awards = rows;
+    }
     const have = new Map<number, any>((old.episodes_list || []).map((e: any) => [e.episodes_number, e]));
     const merged = (old.episodes_list || []).map((e: any) => ({ id: e.id }));
     let touched = false;
@@ -226,11 +234,12 @@ const buildSeasons = async (strapi: any, seasonAttrs: any, v: any, existing: any
   }
   for (const s of fresh.values()) {
     changed = true;
-    const { cast, crew, episodes_list: episodes, ...plain } = s;
+    const { cast, crew, episodes_list: episodes, awards, ...plain } = s;
     const row: any = fitRow(seasonAttrs, plain);
     row.cast = await people(cast, castA, MAX_CAST_PHOTOS, `${base}-cast`);
     row.crew = await people(crew, crewA, MAX_CREW_PHOTOS, `${base}-crew`);
     row.episodes_list = (episodes || []).map((e: any, i: number) => episode(e, s.season_number, i));
+    row.awards = awardRows(awards);
     // TMDB reviews are about the whole series; every season shows them, as before.
     row.season_reviews = (v.reviews || []).map((r: any) => fitRow(reviewA, r));
     out.push(row);
@@ -265,7 +274,7 @@ export const upsertSeries = async (strapi: any, kind: Kind, v: any, opts: { over
   const categoryKey = firstKey(attrs, ['categories', 'category'])!;
   const populate: any = {
     poster: true, backdrop_poster: true, genres: true, languages: true, tag: true, faqs: true, gallery: true, [ottKey]: true, [categoryKey]: true,
-    [seasonsKey]: { populate: { cast: true, crew: true, episodes_list: { populate: ['image'] } } },
+    [seasonsKey]: { populate: { cast: true, crew: true, awards: true, episodes_list: { populate: ['image'] } } },
   };
   const existing = await findEntry(strapi, uid, v, populate, opts.documentId);
   if (opts.documentId && !existing) throw new SeriesError('The entry was not found.', 404);

@@ -154,7 +154,7 @@ const SeriesWriter = () => {
       <Page.Title>Series & Shows Automation</Page.Title>
       <Layouts.Header
         title="Series & Shows Automation"
-        subtitle="Enter TMDB IDs, IMDb IDs (tt…) or titles, one per line. Each one is researched once and saved as two drafts: English (en) and Hindi (hi). Facts come from TMDB and are compared with TVmaze; the IMDb rating comes from OMDb. Hindi text that TMDB does not have is translated with OpenAI (small cost). Differences and missing details are listed below each result. Existing entries are updated. Review, then publish both."
+        subtitle="Enter TMDB IDs, IMDb IDs (tt…) or titles, one per line. Each one is researched once and saved as two drafts: English (en) and Hindi (hi). Facts come from TMDB and are compared with TVmaze; the IMDb rating comes from OMDb and awards from Wikipedia. Hindi text that TMDB does not have is translated with OpenAI (small cost). Differences and missing details are listed below each result. Existing entries are updated. Review, then publish both."
       />
       <Layouts.Content>
         <Box padding={6} background="neutral0" shadow="filterShadow" hasRadius>

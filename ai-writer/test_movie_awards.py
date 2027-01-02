@@ -32,6 +32,9 @@ from bs4 import BeautifulSoup
 cell = ("<table class='wikitable'><tr><th>Award</th><th>Category</th><th>Recipient(s)</th><th>Result</th></tr>"
         "<tr><td>Screen</td><td>Best Song</td><td><ul><li>A</li><li>B</li></ul></td><td>Won</td></tr></table>")
 assert m.parse_award_tables(cell, "u")[0]["recipient"] == "A, B"
+date_first = ("<table class='wikitable'><tr><th>Date of ceremony</th><th>Award</th><th>Category</th><th>Recipient</th><th>Result</th></tr>"
+              "<tr><td>19 December 2020</td><td>Filmfare</td><td>Best Film</td><td>A</td><td>Won</td></tr></table>")
+assert (m.parse_award_tables(date_first, "u")[0]["ceremony"], m.parse_award_tables(date_first, "u")[0]["year"]) == ("Filmfare", "19 December 2020")
 print("WIKI TABLE OK")
 
 # 2) recipients: commas, never another film

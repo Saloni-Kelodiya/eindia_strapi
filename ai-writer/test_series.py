@@ -15,7 +15,20 @@ S: dict = {}
 
 def reset(**kw):
     S.clear()
-    S.update({"tmdb": 200, "tvmaze": 200, "calls": [], "ai": 0, "fail_season_once": False, "bad_ai": False, **kw})
+    S.update({"tmdb": 200, "tvmaze": 200, "calls": [], "ai": 0, "fail_season_once": False, "bad_ai": False, "wiki": 200, "wiki_search": False, "wiki_list": "", "wiki_html": ARTICLE, **kw})
+
+
+IMDB = '<a href="https://www.imdb.com/title/tt6473300/">IMDb</a>'
+ROWS = """<tr><td rowspan="2">1 December 2019</td><td rowspan="2">iReel Awards</td><td>Best Actor</td><td>Lead Star</td><td>Won</td></tr>
+<tr><td>Best Writing</td><td>Pen One &amp; Pen Two</td><td>Nominated</td></tr>
+<tr><td>5 December 2021</td><td>Filmfare OTT Awards</td><td>Best Actor</td><td>Lead Star</td><td>Won</td></tr>
+<tr><td>2020</td><td>Filmfare OTT Awards</td><td>Best Actor</td><td>Lead Star</td><td>Won</td></tr>
+<tr><td>2021</td><td>Asian Awards</td><td>Best Series</td><td>Mirzapur Season 1</td><td>Won</td></tr>
+<tr><td>2021</td><td>Asian Awards</td><td>Best Music</td><td>Someone (Other Film)</td><td>Won</td></tr>
+<tr><td>2012</td><td>Old Awards</td><td>Best Actor</td><td>Lead Star</td><td>Won</td></tr>
+<tr><td>2021</td><td>New Awards</td><td>Best Actor</td><td>Lead Star</td><td>Pending</td></tr>"""
+TABLE = f'<table class="wikitable"><tr><th>Date of ceremony</th><th>Award</th><th>Category</th><th>Recipient</th><th>Result</th></tr>{ROWS}</table>'
+ARTICLE = TABLE + IMDB
 
 
 def tv(lang="en-US"):
@@ -91,6 +104,20 @@ def handler(req: httpx.Request) -> httpx.Response:
         pairs = items.items() if isinstance(items, dict) else [(t, t) for t in items]
         out = {k: "हिंदी " + ("" if S["bad_ai"] else " ".join(re.findall(r"\d+", t))) for k, t in pairs}
         return js({"choices": [{"message": {"content": json.dumps({"items": out})}}]})
+    if "wikipedia" in u:
+        q = req.url.params
+        if S["wiki"] == 429:
+            return httpx.Response(429, headers={"retry-after": "0"})
+        if q["action"] == "query":
+            if "titles" in q:
+                return js({"query": {"pages": [{"title": "Mirzapur"}] if S["wiki_search"] else [{"title": "Mirzapur"}, {"title": "Mirzapur (TV series)"}, {"title": "Mirzapur (web series)", "missing": True}]}})
+            return js({"query": {"search": [{"title": "Mirzapur (film)"}, {"title": "Mirzapur: The Show"}]}})
+        page = q["page"]
+        if page.startswith("List of") and S["wiki_list"]:
+            return js({"parse": {"text": S["wiki_list"]}})
+        if page in ("Mirzapur (TV series)", "Mirzapur: The Show"):
+            return js({"parse": {"text": S["wiki_html"]}})
+        return js({"parse": {"text": "<p>A city. <a href='https://www.imdb.com/title/tt7777777/'>x</a></p>"}} if page == "Mirzapur" else {"error": {"code": "missingtitle"}})
     return js({}, 500)
 
 
@@ -137,7 +164,7 @@ cel.OPENAI_API_KEY = "fake"
 # 4) TMDB down: TVmaze alone. Both down: an error that never shows the key
 reset(tmdb=503)
 r = run("tt6473300", langs=["en"])
-assert r["report"]["source"] == "TVmaze + OMDb" and r["versions"][0]["seasons"][0]["cast"][0]["name"] == "Lead Star" and has(r["notes"], "TMDB did not answer")
+assert r["report"]["source"] == "TVmaze + OMDb + Wikipedia" and r["versions"][0]["seasons"][0]["cast"][0]["name"] == "Lead Star" and has(r["notes"], "TMDB did not answer")
 reset(tmdb=503, tvmaze=503)
 r = run("tt6473300")
 assert not r["ok"] and r["down"] and "SECRETKEY" not in json.dumps(r)
@@ -151,6 +178,37 @@ assert len(run("https://www.themoviedb.org/tv/77-mirzapur", langs=["en"])["versi
 # 6) by name, and the optional AI description
 r = run("Mirzapur (2018)", write_text=True)
 assert r["versions"][0]["fields"]["description"] == "AI text" and r["versions"][1]["fields"]["description"] == "हिंदी विवरण"
+# 7) awards: only from the article with the same IMDb ID, on the right season, in both languages
+aw = lambda v: [[tuple(a.values()) for a in s.get("awards") or []] for s in v["seasons"]]  # noqa: E731
+reset()
+r = run("tt6473300")
+en, hi = r["versions"]
+assert aw(en) == [[("iReel Awards", "Best Actor", "Lead Star", "2019", True), ("Asian Awards", "Best Series", "Mirzapur", "2021", True),
+                   ("iReel Awards", "Best Writing", "Pen One, Pen Two", "2019", False)],
+                  [("Filmfare OTT Awards", "Best Actor", "Lead Star", "2020", True), ("Filmfare OTT Awards", "Best Actor", "Lead Star", "2021", True)]], aw(en)
+assert all(dev(x) for s in aw(hi) for a in s for x in a[:3]) and hi["seasons"][0]["awards"][1]["award_winnerName"] == "मिर्ज़ापुर"
+assert hi["seasons"][0]["awards"][0]["award_winnerName"] == hi["seasons"][0]["cast"][0]["name"]
+url = "https://en.wikipedia.org/wiki/Mirzapur_(TV_series)"
+assert url in r["report"]["sources"] and has(r["notes"], f"4 won, 1 nominated ({url})") and has(r["notes"], "season of 4 awards") and has(r["notes"], "2 award rows were left out")
+assert not any("list=search" in c for c in S["calls"])
+assert sr.sa.winner('Boss (for " The Laws of Gods and Men ") and Pen One & Two', "X") == 'Boss (for "The Laws of Gods and Men"), Pen One, Two'
+assert sr.sa.winner("She – Season 2", "She") == "She" and sr.sa.winner("Shefali Shah (Season 1)", "She") == "Shefali Shah"
+reset(wiki_search=True)                                                                     # found by search, still checked by IMDb ID
+assert sum(map(len, aw(run("77", langs=["en"])["versions"][0]))) == 5
+reset(wiki_html=TABLE + IMDB.replace("6473300", "1111111"))                                 # another series with this name
+r = run("77")
+assert aw(r["versions"][0]) == [[], []] and has(r["notes"], "MISSING awards: no Wikipedia article") and "Wikipedia" not in r["report"]["source"]
+box = '<table class="infobox"><tr><th>No. of seasons</th><td>2</td></tr><tr><th>Release</th><td>16 November %s</td></tr></table>'
+for start, count in (("2018", 5), ("2003", 0)):                                              # article without an IMDb link
+    reset(wiki_html=TABLE + box % start)
+    assert sum(map(len, aw(run("77", langs=["en"])["versions"][0]))) == count, start
+reset(wiki_html=IMDB)
+assert has(run("77")["notes"], "no awards table")
+reset(wiki_html=IMDB + '<a href="/wiki/List_of_awards_and_nominations_received_by_Mirzapur_(TV_series)">l</a>', wiki_list=TABLE)
+assert sum(map(len, aw(run("77", langs=["en"])["versions"][0]))) == 5
+reset(wiki=429)
+r = run("77")
+assert r["ok"] and has(r["notes"], "Wikipedia did not answer (HTTP 429)") and not has(r["notes"], "MISSING awards")
 print("meta en:", en["fields"]["metadescription"], "\nmeta hi:", hi["fields"]["metadescription"])
 print(json.dumps(en["fields"]["faqs"][:3], ensure_ascii=False), json.dumps(hi["fields"]["faqs"][:3], ensure_ascii=False))
 print("ALL OK")
